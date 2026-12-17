@@ -1,0 +1,22 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e '.[test,claude]'
+      - name: lampos, for the real-lamp test (skipped without it)
+        run: pip install "git+https://github.com/autonomous-ai/physical-ai@main#subdirectory=os/crates/tasks/script-helper"
+        env:
+          GIT_LFS_SKIP_SMUDGE: "1"
+        continue-on-error: true
+      - run: pytest -q
+      - run: airdoodle --version

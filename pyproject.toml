@@ -1,0 +1,28 @@
+[project]
+name = "lamp-air-doodle"
+version = "0.1.0"
+description = "Air Doodle for the Autonomous Lamp: draw in the air in front of the lamp, and it guesses what you drew."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = ["physical-ai-sdk==0.1.113rc3", "pillow>=10"]
+
+[project.optional-dependencies]
+claude = ["anthropic>=2.22"]
+test = ["pytest>=8"]
+
+[project.scripts]
+airdoodle = "airdoodle.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["airdoodle"]
+
+[tool.setuptools.package-data]
+airdoodle = ["drawings/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

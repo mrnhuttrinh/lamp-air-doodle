@@ -1,0 +1,374 @@
+import json
+import math
+import random
+import time
+import urllib.request
+
+import pai
+import pytest
+from pai.testing import FakeBody, FakeRing, lamp_bridge
+
+from airdoodle import __version__
+from airdoodle.cli import RECORDINGS, main
+from airdoodle.drawing import Drawing
+from airdoodle.game import Game
+from airdoodle.guess import ClaudeGuesser, Guess, GuessError, Guessers, LampGuesser, ShapeGuesser, parse
+from airdoodle.hands import Gaze, HandTrack, Pen, ReplayHands, load_track, record, track_from
+from airdoodle.shapes import TEMPLATES, Recognizer, wobble
+from airdoodle.viewer import PadHands, Viewer
+
+STAND_IN = "This is a stand-in answer: no model runs on the simulated robot."
+
+
+def drawn(name: str) -> Drawing:
+    """A recording, through the pen, as the game would see it."""
+    pen, gaze = Pen(), Gaze()
+    for i, sample in enumerate(load_track(RECORDINGS / f"{name}.json")):
+        hand = track_from(sample)
+        pen.hand(i * 0.2, gaze.point(hand), hand.open)
+    return pen.drawing()
+
+
+@pytest.fixture
+def bridge():
+    fake = lamp_bridge(fast=True)
+    FakeBody(fake)
+    FakeRing(fake)
+    fake.add_topic("humans/hands/tracked", "lamp_msgs/HandTrack", kind="event")
+    try:
+        with pai.connect(f"127.0.0.1:{fake.port}"):
+            yield fake
+    finally:
+        fake.close()
+
+
+def calls(bridge, service: str) -> list:
+    return [request for name, request in list(bridge.calls) if name == service]
+
+
+def think_fast_answers(bridge, text: str) -> list:
+    asked = []
+    bridge.remove_service("think/fast")
+    bridge.add_service("think/fast", lambda request: asked.append(request) or {"text": text})
+    return asked
+
+
+# The command
+
+
+def test_version(capsys):
+    with pytest.raises(SystemExit):
+        main(["--version"])
+    assert capsys.readouterr().out.strip() == f"airdoodle {__version__}"
+
+
+# Hands and the pen
+
+
+def test_a_hand_is_taken_as_the_lamp_takes_it():
+    assert track_from({"x": 0.4, "y": 0.6, "open": False, "confidence": 0.9}) == HandTrack(0.4, 0.6, False, 0.9)
+    assert track_from({"x": 0.4, "y": 0.6, "open": False, "confidence": 0.3}) is None  # unsure
+    assert track_from({"x": 1.2, "y": 0.6, "open": False, "confidence": 0.9}) is None  # off the picture
+    assert track_from({"seen": False}) is None
+    assert track_from({"seen": True, "x": 0.5, "y": 0.5, "open": True, "confidence": 0.8, "size": 0.1}).open
+
+
+def test_the_drawing_is_as_the_person_sees_it():
+    gaze = Gaze(across=60)
+    # The camera faces the person: a palm on the picture's right is on their left.
+    left, _ = gaze.point(HandTrack(0.8, 0.5, False))
+    right, _ = gaze.point(HandTrack(0.2, 0.5, False))
+    assert left < 0 < right
+    _, low = gaze.point(HandTrack(0.5, 0.9, False))
+    assert low > 0  # y down
+
+
+def test_a_following_head_is_added_back():
+    centre = HandTrack(0.5, 0.5, False)
+    still = Gaze(follow=False).point(centre, {"base_yaw": math.radians(10), "head_pitch": math.radians(5)})
+    assert still == (0, 0)
+    # The head turned 10 degrees to the lamp's right (the person's left) and 5 down to keep the
+    # palm in the middle: the palm is there, not in the middle.
+    x, y = Gaze(follow=True).point(centre, {"base_yaw": math.radians(10), "head_pitch": math.radians(5)})
+    assert (round(x, 6), round(y, 6)) == (-10, 5)
+
+
+def test_a_closed_hand_draws_and_an_open_hand_lifts_the_pen():
+    pen = Pen(lift=1.5)
+    assert pen.hand(0.0, (0, 0), open_hand=True) is None
+    assert pen.hand(0.2, (0, 0), open_hand=False) == "down"
+    pen.hand(0.4, (1, 0), open_hand=False)
+    pen.hand(0.6, (1, 1), open_hand=False)
+    assert pen.hand(0.8, (1, 1), open_hand=True) == "up"
+    assert pen.strokes == [[(0, 0), (1, 0), (1, 1)]]
+    assert not pen.done(1.0, silent_means_gone=False)
+    assert pen.done(2.4, silent_means_gone=False)  # held open 1.6 s
+
+
+def test_a_hand_gone_ends_the_drawing():
+    pen = Pen(gone=1.0)
+    for i in range(4):
+        pen.hand(i * 0.2, (i, 0), open_hand=False)
+    assert pen.lost(1.0) == "up"
+    assert not pen.done(1.5, silent_means_gone=False)
+    assert pen.done(2.0, silent_means_gone=False)
+    # A feed that says a hand each look: silence is a hand gone.
+    quiet = Pen(gone=1.0)
+    for i in range(4):
+        quiet.hand(i * 0.2, (i, 0), open_hand=False)
+    assert quiet.done(1.7) and not quiet.done(1.3)
+
+
+def test_nothing_drawn_is_never_done():
+    pen = Pen()
+    pen.hand(0.0, (0, 0), open_hand=True)
+    assert not pen.done(100.0)
+
+
+def test_a_recording_round_trips_through_the_lamps_picture():
+    drawing = Drawing([[(0.0, 0.0), (1.0, 0.0)], [(0.5, 0.5)]])
+    track = record(drawing, hz=5, hold=1.0)
+    assert [s["open"] for s in track] == [False, False, True, True, False, False, True, True, True, True, True]
+    assert track[0]["x"] > track[1]["x"]  # mirrored: the person's right is the picture's left
+    pen, gaze = Pen(), Gaze()
+    for sample in track:
+        hand = track_from(sample)
+        pen.hand(sample["t"], gaze.point(hand), hand.open)
+    assert len(pen.strokes) == 2 and pen.strokes[0][0][0] < pen.strokes[0][1][0]
+
+
+# The drawing as text, and as a picture
+
+
+def test_the_drawing_as_a_grid_of_characters():
+    square = Drawing([[(0, 0), (1, 0), (1, 1), (0, 1), (0, 0)]])
+    grid = square.ascii(10).splitlines()
+    assert len(grid) == 10 and all(len(row) == 10 for row in grid)
+    assert grid[0] == "#" * 10 and grid[-1] == "#" * 10
+    assert all(row[0] == "#" and row[-1] == "#" and set(row[1:-1]) == {"."} for row in grid[1:-1])
+    wide = Drawing([[(0, 0), (4, 1)]]).ascii(20).splitlines()
+    assert len(wide[0]) == 20 and len(wide) == 5  # its shape kept
+
+
+def test_each_stroke_is_described():
+    circle = [(0.5 + 0.5 * math.cos(a / 10), 0.5 + 0.5 * math.sin(a / 10)) for a in range(64)]
+    summary = Drawing([circle, [(0.0, 1.2), (1.0, 1.2)], [(0.5, 0.5)]]).summary()
+    assert summary.splitlines() == [
+        "3 strokes, in the order drawn:",
+        "1. a closed loop, big, at the middle centre",
+        "2. an open line, big, at the bottom centre",
+        "3. a dot, small, at the middle centre",
+    ]
+
+
+def test_the_drawing_as_a_picture():
+    png = drawn("fish").png(256)
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+# The offline recognizer
+
+
+def test_the_recognizer_knows_its_doodles_drawn_shakily():
+    recognizer, rng = Recognizer(), random.Random(3)
+    tried = right = 0
+    for name, drawings in TEMPLATES.items():
+        for drawing in drawings:
+            for _ in range(3):
+                tried += 1
+                right += recognizer.matches(wobble(drawing, rng))[0].name == name
+    assert right / tried >= 0.95, f"{right} of {tried}"
+
+
+def test_the_recordings_are_guessed():
+    guesser = ShapeGuesser()
+    for path in sorted(RECORDINGS.glob("*.json")):
+        guess = guesser.guess(drawn(path.stem))
+        assert guess.best == path.stem, f"{path.stem}: {guess}"
+
+
+def test_scribbles_are_mostly_not_guessed():
+    guesser, rng = ShapeGuesser(), random.Random(5)
+    told = 0
+    for _ in range(20):
+        strokes = [[(rng.random(), rng.random()) for _ in range(rng.randint(4, 9))] for _ in range(rng.randint(1, 3))]
+        told += guesser.guess(Drawing(strokes)).best is not None
+    assert told <= 3
+
+
+# Reading a model's answer
+
+
+def test_an_answer_is_read_defensively():
+    assert parse('{"guess": "Fish", "runner_up": "a whale", "sure": false}', "m") == Guess("fish", "whale", False, "m")
+    assert parse('Sure! {"guess": "coffee cup", "runner_up": null, "sure": true} Hope that helps', "m").best == "coffee cup"
+    assert parse('{"guess": null, "runner_up": null, "sure": false}', "m") == Guess(None, None, False, "m")
+    assert parse("A house.", "m") == Guess("house", None, True, "m")
+    for bad in (STAND_IN, "", '{"guess": "a very long winded description of things"}', '{"oops": 1}', "{not json}"):
+        with pytest.raises(GuessError):
+            parse(bad, "m")
+
+
+def test_the_lines_the_lamp_says():
+    assert Guess("fish").line() == "I think it's a fish!"
+    assert Guess("owl", "egg", sure=False).line() == "I think it's an owl... or maybe an egg?"
+    assert "can't tell" in Guess(None).line()
+
+
+# The lamp's own chat model, on the fake bridge
+
+
+def test_the_lamps_model_gets_the_drawing_as_text(bridge):
+    asked = think_fast_answers(bridge, '{"guess": "fish", "runner_up": "leaf", "sure": true}')
+    guess = LampGuesser().guess(drawn("fish"))
+    assert guess == Guess("fish", "leaf", True, "the lamp's chat model")
+    (request,) = asked
+    assert request["persona"] is False and "JSON" in request["system"]
+    assert "#" in request["prompt"] and "3 strokes" in request["prompt"]
+    assert len(request["prompt"].encode()) <= 8192 and len(request["system"].encode()) <= 4096
+
+
+def test_the_simulators_stand_in_answer_falls_back_to_the_recognizer(bridge):
+    said = []
+    guess = Guessers([LampGuesser(), ShapeGuesser()], log=said.append).guess(drawn("house"))
+    assert guess == Guess("house", guess.runner_up, guess.sure, "offline recognizer")
+    assert "has no model here" in said[0]
+
+
+def test_no_chat_model_at_all_falls_back_too(bridge):
+    bridge.remove_service("think/fast")
+    said = []
+    guess = Guessers([LampGuesser(timeout=2), ShapeGuesser()], log=said.append).guess(drawn("star"))
+    assert guess.best == "star" and guess.by == "offline recognizer"
+    assert said and said[0].startswith("guess: the lamp's chat model has none")
+
+
+# Claude, with a stand-in client (no network)
+
+
+class FakeClaude:
+    def __init__(self, text: str, stop_reason: str = "end_turn") -> None:
+        self.text, self.stop_reason, self.asked = text, stop_reason, []
+        self.beta = self
+        self.messages = self
+
+    def create(self, **request):
+        self.asked.append(request)
+        block = type("Block", (), {"type": "text", "text": self.text})()
+        return type("Response", (), {"stop_reason": self.stop_reason, "content": [block]})()
+
+
+def test_claude_sees_the_drawing_as_a_picture():
+    pytest.importorskip("anthropic")
+    client = FakeClaude('{"guess": "cat", "runner_up": "owl", "sure": true}')
+    guess = ClaudeGuesser(client=client).guess(drawn("cat"))
+    assert guess == Guess("cat", "owl", True, "Claude")
+    (request,) = client.asked
+    assert request["model"] == "claude-opus-5-5" and request["fallbacks"] == "default"
+    image, question = request["messages"][0]["content"]
+    assert image["type"] == "image" and image["source"]["media_type"] == "image/png"
+    assert request["output_config"]["format"]["type"] == "json_schema"
+
+
+def test_a_refusal_falls_back_to_the_recognizer():
+    pytest.importorskip("anthropic")
+    said = []
+    claude = ClaudeGuesser(client=FakeClaude("", stop_reason="refusal"))
+    guess = Guessers([claude, ShapeGuesser()], log=said.append).guess(drawn("cup"))
+    assert guess.best == "cup" and "declined" in said[0]
+
+
+# The game, on the fake bridge
+
+
+def test_a_round_from_hand_to_guess(bridge):
+    think_fast_answers(bridge, '{"guess": "fish", "runner_up": "leaf", "sure": true}')
+    feed = ReplayHands(RECORDINGS / "fish.json", speed=20)
+    said: list[str] = []
+    game = Game(feed, Guessers([LampGuesser(), ShapeGuesser()], log=said.append), log=said.append)
+    feed.start()
+    try:
+        guess = game.round()
+    finally:
+        feed.close()
+        game.close()
+    assert guess == Guess("fish", "leaf", True, "the lamp's chat model")
+    assert calls(bridge, "voice/say")[-1]["text"] == "I think it's a fish!"
+    moods = calls(bridge, "body/mood")
+    assert any(r.get("gesture") == "nod" for r in moods)
+    assert "pen down: ring blue" in said and "pen up" in said
+    assert any(line.startswith("drew: 3 stroke(s)") for line in said)
+
+
+def test_a_scribble_gets_a_head_shake(bridge, tmp_path):
+    think_fast_answers(bridge, '{"guess": null, "runner_up": null, "sure": false}')
+    rng = random.Random(1)
+    scribble = Drawing([[(rng.random(), rng.random()) for _ in range(8)]])
+    path = tmp_path / "scribble.json"
+    path.write_text(json.dumps({"track": record(scribble, hz=20, hold=1.8)}))
+    feed = ReplayHands(path, speed=1)
+    game = Game(feed, Guessers([LampGuesser(), ShapeGuesser()], log=lambda _: None), log=lambda _: None, save=tmp_path)
+    feed.start()
+    try:
+        guess = game.round()
+    finally:
+        feed.close()
+    assert guess.best is None
+    assert "can't tell" in calls(bridge, "voice/say")[-1]["text"]
+    assert any(r.get("gesture") == "headshake" for r in calls(bridge, "body/mood"))
+    assert list(tmp_path.glob("doodle-*.png"))
+
+
+# The live page, and the page as a pad
+
+
+def test_the_page_shows_the_drawing_and_is_a_pad():
+    pad = PadHands()
+    viewer = Viewer(port=0, pad=pad)
+    try:
+        page = urllib.request.urlopen(viewer.url, timeout=5).read().decode()
+        assert "Air <span>Doodle</span>" in page
+        post = urllib.request.Request(viewer.url + "pad", data=json.dumps({"x": 0.2, "y": 0.7, "down": True}).encode(), method="POST")
+        assert urllib.request.urlopen(post, timeout=5).status == 204
+        ((_, hand),) = pad.take(1.0)
+        assert hand == HandTrack(0.8, 0.7, open=False)  # mirrored into the camera's picture
+        viewer.show(status="I think it's a fish!")
+        with urllib.request.urlopen(viewer.url + "events", timeout=5) as events:
+            line = events.readline().decode()
+        assert line.startswith("data: ") and json.loads(line[6:])["status"] == "I think it's a fish!"
+    finally:
+        viewer.close()
+
+
+# A real lamp's hands, through lampos's fake lamp
+
+
+def test_a_real_lamps_hand_events_and_follow():
+    testing = pytest.importorskip("lampos.testing")
+    from airdoodle.hands import LamposHands
+
+    lamp = {}
+
+    async def connect():  # a fake lamp on the feed's own loop
+        lamp["fake"] = testing.FakeLamp(grants=("body", "look", "light", "speak"))
+        await lamp["fake"].__aenter__()
+        return await lamp["fake"].connect()
+
+    feed = LamposHands(connect)
+    feed.start()
+    fake = lamp["fake"]
+    try:
+        assert any(asked.get("at") == "hand" for asked in fake.asked("look"))
+        track = testing.hand_track("circle", seconds=2.0, hz=15, open=False)
+        feed.run(fake.emit_hand_track(track))
+        hands = []
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and (not hands or hands[-1] is not None):
+            hands += [hand for _, hand in feed.take(0.2)]
+        assert sum(h is not None and not h.open for h in hands) >= 4
+        assert hands[-1] is None  # `seen: false` once it's gone
+    finally:
+        feed.run(feed._stop())
+        feed.run(fake.__aexit__(None, None, None))
+        feed._lamp = None
+        feed.close()

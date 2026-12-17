@@ -1,0 +1,150 @@
+"""airdoodle: draw in the air in front of the lamp; it guesses what you drew and says it."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+import pai
+
+from . import __version__
+from .game import Game
+from .guess import ClaudeGuesser, Guessers, LampGuesser, ShapeGuesser
+from .hands import BusHands, Feed, Gaze, LamposHands, ReplayHands, TOPIC
+from .viewer import PadHands, Viewer
+
+RECORDINGS = Path(__file__).parent / "drawings"
+
+
+def log(line: str) -> None:
+    print(f"[{time.strftime('%H:%M:%S')}] {line}", flush=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="airdoodle", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"airdoodle {__version__}")
+    commands = parser.add_subparsers(dest="command")
+
+    play = commands.add_parser("play", help="play: draw, and the lamp guesses")
+    play.add_argument("--hands", choices=["topic", "pad", "lamp", "replay"], default="topic",
+                      help="where the hand comes from: the lamp's humans/hands/tracked topic (default; on pai sim, "
+                           "what demo/run_demo.py puts there), the viewer page as a drawing pad, a real lamp "
+                           "paired with lampos (its head follows your hand), or a recording")
+    play.add_argument("--replay", type=Path, help="with --hands replay: a recording (a name in airdoodle/drawings, or a path)")
+    play.add_argument("--guesser", choices=["auto", "lamp", "offline", "claude"], default="auto",
+                      help="auto (default): the lamp's own chat model, else the offline recognizer; "
+                           "claude: Claude looks at the drawing (your own credentials), else the offline recognizer")
+    play.add_argument("--model", default="claude-opus-5-5", help="with --guesser claude: the model")
+    play.add_argument("--rounds", type=int, default=0, help="how many drawings (0: until stopped)")
+    play.add_argument("--no-intro", action="store_true", help="skip the spoken how-to")
+    play.add_argument("--save", type=Path, help="keep each drawing as a PNG in this folder")
+    play.add_argument("--no-viewer", action="store_true", help="don't serve the live page")
+    play.add_argument("--port", type=int, default=8770, help="the live page's port on 127.0.0.1")
+    play.add_argument("--fov", type=float, default=62.0, help="the camera's field of view across, in degrees")
+    play.add_argument("--lamp", help="with --hands lamp: the paired lamp's id")
+    play.add_argument("--host", help="with --hands lamp: the lamp's address")
+
+    commands.add_parser("doctor", help="what this computer and the lamp offer the game")
+
+    args = parser.parse_args(argv)
+    if args.command == "doctor":
+        return doctor()
+    if args.command == "play":
+        return pai.run(lambda: _play(args))
+    parser.print_help()
+    return 0
+
+
+def _stop(signum: int, _frame: object) -> None:
+    raise SystemExit(128 + signum)  # so a kill lets the ring go, as Ctrl-C does
+
+
+def _feed(args: argparse.Namespace) -> Feed:
+    if args.hands == "pad":
+        return PadHands()
+    if args.hands == "lamp":
+        return LamposHands.paired(args.lamp, args.host)
+    if args.hands == "replay":
+        if args.replay is None:
+            raise SystemExit("--hands replay needs --replay NAME (one of: " + ", ".join(sorted(p.stem for p in RECORDINGS.glob("*.json"))) + ")")
+        path = args.replay if args.replay.exists() else RECORDINGS / f"{args.replay}.json"
+        return ReplayHands(path)
+    return BusHands()
+
+
+def guessers(choice: str, model: str = "claude-opus-5-5") -> Guessers:
+    chosen = {
+        "auto": [LampGuesser(), ShapeGuesser()],
+        "lamp": [LampGuesser(), ShapeGuesser()],
+        "offline": [ShapeGuesser()],
+        "claude": [ClaudeGuesser(model), ShapeGuesser()],
+    }[choice]
+    return Guessers(chosen, log=log)
+
+
+def _play(args: argparse.Namespace) -> int:
+    signal.signal(signal.SIGTERM, _stop)
+    feed = _feed(args)
+    viewer = None if args.no_viewer else Viewer(args.port, feed if isinstance(feed, PadHands) else None)
+    with pai.connect():
+        game = Game(feed, guessers(args.guesser, args.model), Gaze(args.fov, follow=args.hands == "lamp"), log, viewer, args.save)
+        log(f"hands: {feed.name}; guesses: {' then '.join(game.guessers.names)}")
+        if viewer:
+            log(f"live page: {viewer.url}")
+        if args.hands == "topic":
+            log(f"waiting for a hand on {TOPIC} (on pai sim: run demo/run_demo.py, or play with --hands pad)")
+        try:
+            if not args.no_intro:
+                game.intro()  # before the hands: a hand during the how-to isn't a drawing
+            feed.start()
+            played = game.play(args.rounds, intro=False)
+            log(f"played {played} round(s)")
+        except KeyboardInterrupt:
+            log("stopped")
+        finally:
+            game.close()
+            feed.close()
+            if viewer:
+                viewer.close()
+    return 0
+
+
+def doctor() -> int:
+    print(f"airdoodle {__version__}")
+    ok = True
+    try:
+        with pai.connect():
+            topics = {t["topic"] for t in pai.topics()}
+            print(f"lamp: answers; {TOPIC}: {'there' if TOPIC in topics else 'missing'}")
+            try:
+                answer = pai.think_fast("Reply with the word ready.", "Answer with one word.", persona=False, timeout=15)
+                stand_in = "stand-in answer" in answer
+                print(f"lamp's chat model: {'none here (a stand-in answer): guesses fall back to the offline recognizer' if stand_in else 'answers: ' + repr(answer[:40])}")
+            except pai.LampError as error:
+                print(f"lamp's chat model: no ({error}); guesses fall back to the offline recognizer")
+    except pai.LampError as error:
+        ok = False
+        print(f"lamp: no answer ({error}); is pai sim running, and ROBOT set?")
+    try:
+        import lampos  # noqa: F401
+
+        print("real lamp (--hands lamp): lampos installed; pair with `lamp pair CODE --pin PIN --host lamp-xxxx.local` (grants: body, look, light, speak)")
+    except ImportError:
+        print("real lamp (--hands lamp): lampos not installed (see the README)")
+    try:
+        import anthropic  # noqa: F401
+
+        credentials = "set" if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN") else "not in the environment (or use `ant auth login`)"
+        print(f"Claude (--guesser claude, optional): anthropic installed; credentials {credentials}")
+    except ImportError:
+        print("Claude (--guesser claude, optional): not installed; the default needs no key")
+    print(f"recordings: {', '.join(sorted(p.stem for p in RECORDINGS.glob('*.json')))}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
