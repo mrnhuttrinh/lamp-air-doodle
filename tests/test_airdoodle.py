@@ -48,8 +48,19 @@ def calls(bridge, service: str) -> list:
 
 def think_fast_answers(bridge, text: str) -> list:
     asked = []
-    bridge.remove_service("think/fast")
-    bridge.add_service("think/fast", lambda request: asked.append(request) or {"text": text})
+
+    def answer(request):
+        asked.append(request)
+        return {"text": text}
+
+    # The answer is swapped in place: taking the service away and adding it again raced with the
+    # client hearing both, so a call could still go to the one taken away ("went away").
+    with bridge.lock:
+        services = [service for service in bridge.services.values() if service["name"] == "think/fast"]
+        for service in services:
+            service["handler"] = answer
+    if not services:
+        bridge.add_service("think/fast", answer)
     return asked
 
 

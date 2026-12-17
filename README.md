@@ -7,10 +7,13 @@
 An entry for the [#1 Lamp Hackathon](https://www.autonomous.ai/lamp-hackathon) (theme: *Lamp at Work*):
 a two-minute game for a break at your desk, or to warm up a room before a meeting.
 
-<p align="center"><img src="docs/viewer.png" alt="The Air Doodle page: a cat drawn in the air, shaky lines, with 'I think it's a cat... or maybe a house?' under it" width="460"></p>
-<p align="center"><sub>The live page during a round on the Lamp simulator (<code>pai sim</code>). The hand was a recording
-(<code>airdoodle play --hands replay --replay cat</code>), and the guess came from the offline recognizer,
-because the simulator runs no chat model.</sub></p>
+<p align="center"><img src="docs/demo.gif" alt="Air Doodle on the Lamp simulator: a fish, then a cat, drawn on the live page while the lamp's ring glows blue, turns purple as it thinks, and the lamp nods and guesses" width="800"></p>
+<p align="center"><sub>Recorded on the Lamp simulator: Mirror (left) and Air Doodle's live page (right). The simulator has no
+hand to see, so the hand is a recorded drawing replayed into it (<code>demo/run_demo.py</code>), shown at 3× speed while
+it draws. The guesses come from the offline recognizer, because the simulator runs no chat model, and the
+recordings are shaky copies of its own doodles, so it does well on them: a real hand will be harder.<br>
+With the lamp's lines spoken: <a href="docs/demo.mp4">docs/demo.mp4</a> · square, for social:
+<a href="docs/airdoodle-x.mp4">docs/airdoodle-x.mp4</a> (the voice is a text-to-speech stand-in).</sub></p>
 
 | When | The lamp |
 |---|---|
@@ -85,18 +88,21 @@ Let go and wait 1.5 seconds for the guess.
 On the simulator, one round of the fish logs this (the lines starting `sim:` come from `pai sim`):
 
 ```
-[17:26:06] said: "Let's play Air Doodle! Make a fist and draw something ..." (spoken)
-[17:26:09] pen down: ring blue                        sim: light blue, level 3
-[17:26:16] pen up                                     sim: light warm, level 1
+[17:47:33] said: "Let's play Air Doodle! Make a fist and draw ..." (spoken)
+[17:47:33] pen down: ring blue                        sim: light blue, level 3
+[17:47:40] pen up                                     sim: light warm, level 1
            ... two more strokes ...
-[17:26:22] drew: 3 stroke(s), 57 points
-[17:26:22] thinks: tilts its head                     sim: light purple, level 2
+[17:47:47] drew: 3 stroke(s), 57 points
+[17:47:47] thinks: tilts its head                     sim: light purple, level 2
                                                       sim: plays the move "air-doodle-think" (2.4 s)
-[17:26:22] guess: the lamp's chat model has none (think/fast has no model here: ...); next
-[17:26:23] guess: fish, by offline recognizer
-[17:26:23] gesture: nod                               sim: nods (3.1 s)
-[17:26:25] said: "I think it's a fish!" (spoken)      sim: says: I think it's a fish!
+[17:47:47] guess: the lamp's chat model has none (think/fast has no model here: ...); next
+[17:47:50] guess: fish, by offline recognizer         (once the "hmm" has played)
+[17:47:50] gesture: nod                               sim: nods (3.1 s)
+[17:47:52] said: "I think it's a fish!" (spoken)      sim: says: I think it's a fish!
 ```
+
+The guess is made while the lamp plays its "hmm", and the nod waits for the "hmm" to end: a nod
+sent while a move plays cuts it short, and on `pai sim` a nod sent just as a move ends isn't played.
 
 ## On a real lamp
 

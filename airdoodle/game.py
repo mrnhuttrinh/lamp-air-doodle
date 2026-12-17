@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -20,6 +21,8 @@ AGAIN = "Draw me another one!"
 # head roll, base yaw (to the lamp's right), shoulder, elbow. pai sim's head rolls only 0.1
 # degrees and pitches up 13, so the look turns the base instead.
 THINK_MOVE = [[0, 0, 0, 0, 0], [8, 0, -12, 0, 0], [8, 0, -12, 0, 0], [8, 0, 12, 0, 0], [0, 0, 0, 0, 0]]
+THINK_STEP_MS = 600
+THINK_SECONDS = (len(THINK_MOVE) - 1) * THINK_STEP_MS / 1000  # the guess is made meanwhile
 
 
 class Game:
@@ -80,8 +83,11 @@ class Game:
         self.drawings += 1
         self.log(f"drew: {len(drawing.strokes)} stroke(s), {len(drawing.points)} points")
         self._show(status="Hmm… let me think.", pen=False)
-        self._think()
+        thinking = self._think()
         guess = self.guessers.guess(drawing)
+        # Let the "hmm" finish: a nod sent while it plays cuts it short, and on pai sim a nod sent
+        # as it ends isn't played at all.
+        thinking.join(THINK_SECONDS + 4)
         heard = f"{guess.best}" + (f" (or {guess.runner_up})" if guess.runner_up and not guess.sure else "")
         self.log(f"guess: {heard if guess.best else 'nothing'}, by {guess.by}")
         line = guess.line()
@@ -127,13 +133,24 @@ class Game:
             except pai.LampError:
                 pass
 
-    def _think(self) -> None:
+    def _think(self) -> threading.Thread:
+        """Starts the "hmm" while the guess is made; the thread ends once the lamp has played it."""
         try:
             pai.light("purple", 2, seconds=3, priority="skill", wait=False)
-            pai.move(THINK_MOVE, step_ms=600, name="air-doodle-think", wait=False, priority="skill", source=SOURCE)
-            self.log("thinks: tilts its head")
-        except (pai.LampError, ValueError) as error:
-            self.log(f"thinks: without moving ({error})")
+        except pai.LampError as error:
+            self.log(f"thinks: no purple ({error})")
+
+        def hmm() -> None:
+            try:
+                pai.move(THINK_MOVE, step_ms=THINK_STEP_MS, name="air-doodle-think", wait=True,
+                         timeout=THINK_SECONDS + 3, priority="skill", source=SOURCE)
+            except (pai.LampError, ValueError) as error:
+                self.log(f"thinks: without moving ({error})")
+
+        self.log("thinks: tilts its head")
+        thread = threading.Thread(target=hmm, name="air-doodle-think", daemon=True)
+        thread.start()
+        return thread
 
     def _gesture(self, name: str) -> None:
         try:
