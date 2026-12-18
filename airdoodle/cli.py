@@ -63,9 +63,9 @@ def _stop(signum: int, _frame: object) -> None:
     raise SystemExit(128 + signum)  # so a kill lets the ring go, as Ctrl-C does
 
 
-def _feed(args: argparse.Namespace) -> Feed:
+def _feed(args: argparse.Namespace, gaze: Gaze) -> Feed:
     if args.hands == "pad":
-        return PadHands()
+        return PadHands(gaze)
     if args.hands == "lamp":
         return LamposHands.paired(args.lamp, args.host)
     if args.hands == "replay":
@@ -88,10 +88,11 @@ def guessers(choice: str, model: str = "claude-opus-5-5") -> Guessers:
 
 def _play(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTERM, _stop)
-    feed = _feed(args)
+    gaze = Gaze(args.fov, follow=args.hands == "lamp")
+    feed = _feed(args, gaze)
     viewer = None if args.no_viewer else Viewer(args.port, feed if isinstance(feed, PadHands) else None)
     with pai.connect():
-        game = Game(feed, guessers(args.guesser, args.model), Gaze(args.fov, follow=args.hands == "lamp"), log, viewer, args.save)
+        game = Game(feed, guessers(args.guesser, args.model), gaze, log, viewer, args.save)
         log(f"hands: {feed.name}; guesses: {' then '.join(game.guessers.names)}")
         if viewer:
             log(f"live page: {viewer.url}")

@@ -179,5 +179,5 @@ class Game:
         strokes = [[[round(x, 3), round(y, 3)] for x, y in s] for s in pen.strokes]
         pad = None
         if isinstance(self.feed, PadHands):  # back to where it was pressed on the page
-            pad = [[[x / self.gaze.across + 0.5, y / self.gaze.down + 0.5] for x, y in s] for s in strokes]
+            pad = [[self.feed.on_page(p) for p in s] for s in pen.strokes]
         self.viewer.show(strokes=strokes, pad_strokes=pad, pen=pen.down, status="Drawing…" if pen.down else "Pen up. Hold your hand open to finish.")

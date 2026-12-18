@@ -13,7 +13,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from .hands import Feed, HandTrack
+from .drawing import Point
+from .hands import Feed, Gaze, HandTrack
 
 
 class PadHands(Feed):
@@ -24,9 +25,20 @@ class PadHands(Feed):
     # silence, not a hand gone; it tells a release, and `gone` when the page goes away.
     silent_means_gone = False
 
+    def __init__(self, gaze: Gaze | None = None) -> None:
+        super().__init__()
+        self.gaze = gaze or Gaze()
+
     def pressed(self, x: float, y: float, down: bool) -> None:
-        # The page is as the person sees it; the camera's picture is its mirror.
-        self.put(HandTrack(1 - min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0), open=not down))
+        # The page is as the person sees it; the camera's picture is its mirror. The page is
+        # square and the picture wider than tall, so the page sits in the middle of the picture,
+        # as many degrees across as down: a circle drawn on it stays round.
+        x, y = min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0)
+        self.put(HandTrack(0.5 - (x - 0.5) * self.gaze.down / self.gaze.across, y, open=not down))
+
+    def on_page(self, point: Point) -> list[float]:
+        """Where on the page a point of the drawing (as `gaze` places it) was pressed."""
+        return [round(point[0] / self.gaze.down + 0.5, 4), round(point[1] / self.gaze.down + 0.5, 4)]
 
     def left(self) -> None:
         self.put(None)

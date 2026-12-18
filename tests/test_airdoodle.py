@@ -360,13 +360,29 @@ def test_the_page_shows_the_drawing_and_is_a_pad():
         post = urllib.request.Request(viewer.url + "pad", data=json.dumps({"x": 0.2, "y": 0.7, "down": True}).encode(), method="POST")
         assert urllib.request.urlopen(post, timeout=5).status == 204
         ((_, hand),) = pad.take(1.0)
-        assert hand == HandTrack(0.8, 0.7, open=False)  # mirrored into the camera's picture
+        assert hand.x > 0.5 and hand.y == 0.7 and not hand.open  # mirrored into the camera's picture
         viewer.show(status="I think it's a fish!")
         with urllib.request.urlopen(viewer.url + "events", timeout=5) as events:
             line = events.readline().decode()
         assert line.startswith("data: ") and json.loads(line[6:])["status"] == "I think it's a fish!"
     finally:
         viewer.close()
+
+
+def test_a_circle_drawn_on_the_pad_stays_round():
+    # The page is square, the camera's picture 4:3: a circle mustn't reach the guessers as an
+    # ellipse (it came out 1.28 times as wide as tall, and a house drawn in one line was "a ball").
+    gaze = Gaze(across=62)
+    pad = PadHands(gaze)
+    pressed = [(0.5 + 0.4 * math.cos(a / 8), 0.5 + 0.4 * math.sin(a / 8)) for a in range(51)]
+    for x, y in pressed:
+        pad.pressed(x, y, down=True)
+    drawing = Drawing([[gaze.point(hand) for _, hand in pad.take(1.0)]])
+    x0, y0, x1, y1 = drawing.bounds()
+    assert (x1 - x0) / (y1 - y0) == pytest.approx(1.0, abs=0.02)
+    # and the page draws it back where it was pressed
+    page = [pad.on_page(p) for p in drawing.strokes[0]]
+    assert all(math.dist(a, b) < 1e-3 for a, b in zip(page, pressed))
 
 
 def test_a_still_press_on_the_pad_is_still_drawing(bridge):
