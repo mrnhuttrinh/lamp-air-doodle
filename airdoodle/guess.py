@@ -102,6 +102,9 @@ class LampGuesser:
         return parse(text, by=self.name)
 
 
+NO_CREDENTIALS = "Claude: no working credentials (run `ant auth login`, or set ANTHROPIC_API_KEY)"
+
+
 class ClaudeGuesser:
     """Claude looking at the drawing as a picture: the most it can guess, but it needs your own
     Anthropic credentials (ANTHROPIC_API_KEY, or `ant auth login`) and is billed to you."""
@@ -118,7 +121,10 @@ class ClaudeGuesser:
                 import anthropic
             except ImportError as error:
                 raise GuessError("the anthropic package isn't installed: pip install 'lamp-air-doodle[claude]'") from error
-            self._client = anthropic.Anthropic()
+            try:
+                self._client = anthropic.Anthropic()
+            except anthropic.AnthropicError as error:
+                raise GuessError(f"Claude: {error}") from error
         return self._client
 
     def guess(self, drawing: Drawing) -> Guess:
@@ -153,13 +159,19 @@ class ClaudeGuesser:
                 }],
             )
         except anthropic.AuthenticationError as error:
-            raise GuessError("Claude: no working credentials (set ANTHROPIC_API_KEY, or run `ant auth login`)") from error
+            raise GuessError(NO_CREDENTIALS) from error
         except anthropic.RateLimitError as error:
             raise GuessError("Claude: rate limited") from error
         except anthropic.APIStatusError as error:
             raise GuessError(f"Claude: {error.status_code} {error.message}") from error
         except anthropic.APIConnectionError as error:
             raise GuessError("Claude: can't reach the API") from error
+        except anthropic.AnthropicError as error:
+            raise GuessError(f"Claude: {error}") from error
+        except TypeError as error:  # the SDK's word when it finds no key, token or sign-in at all
+            if "authentication" not in str(error):
+                raise
+            raise GuessError(NO_CREDENTIALS) from error
         if response.stop_reason == "refusal":
             raise GuessError("Claude declined")
         text = next((block.text for block in response.content if block.type == "text"), "")

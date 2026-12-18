@@ -289,6 +289,23 @@ def test_a_refusal_falls_back_to_the_recognizer():
     assert guess.best == "cup" and "declined" in said[0]
 
 
+class NoCredentials(FakeClaude):
+    def create(self, **request):  # what anthropic's client raises when it finds no key, token or sign-in
+        raise TypeError(
+            '"Could not resolve authentication method. Expected one of api_key, auth_token, or credentials to be '
+            'set. Or for the `Authorization` header to be explicitly omitted"'
+        )
+
+
+def test_claude_without_credentials_falls_back_to_the_recognizer():
+    pytest.importorskip("anthropic")
+    said = []
+    claude = ClaudeGuesser(client=NoCredentials(""))
+    guess = Guessers([claude, ShapeGuesser()], log=said.append).guess(drawn("cup"))
+    assert guess.best == "cup" and guess.by == "offline recognizer"
+    assert "no working credentials" in said[0] and "ant auth login" in said[0]
+
+
 # The game, on the fake bridge
 
 
