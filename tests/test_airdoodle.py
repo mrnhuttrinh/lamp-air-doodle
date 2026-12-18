@@ -515,3 +515,22 @@ def test_a_lamp_that_cant_follow_a_hand_is_said_plainly():
         feed.run(lamp["fake"].__aexit__(None, None, None))
         feed._lamp = None
         feed.close()
+
+
+def test_an_arrow_any_way_and_a_sun_with_many_rays():
+    # Seen in review: a diagonal arrow was never known (its doodles turned by quarter turns only),
+    # and a sun of a dozen rays was "can't tell" or a star.
+    guesser = ShapeGuesser()
+
+    def turned(strokes, degrees):
+        a = math.radians(degrees)
+        return [[(0.5 + (x - .5) * math.cos(a) - (y - .5) * math.sin(a), 0.5 + (x - .5) * math.sin(a) + (y - .5) * math.cos(a))
+                 for x, y in s] for s in strokes]
+
+    arrow = [[(0.12, 0.5), (0.88, 0.5)], [(0.66, 0.3), (0.88, 0.5), (0.66, 0.7)]]
+    for degrees in (45, 135, -45, -135):
+        assert guesser.guess(Drawing(turned(arrow, degrees))).best == "arrow", degrees
+    rays = [[(0.5 + 0.23 * math.cos(a), 0.5 + 0.23 * math.sin(a)), (0.5 + 0.41 * math.cos(a), 0.5 + 0.41 * math.sin(a))]
+            for a in (2 * math.pi * k / 12 + 0.2 for k in range(12))]
+    disc = [(0.5 + 0.16 * math.cos(2 * math.pi * i / 32), 0.5 + 0.16 * math.sin(2 * math.pi * i / 32)) for i in range(33)]
+    assert guesser.guess(Drawing([disc, *rays])).best == "sun"

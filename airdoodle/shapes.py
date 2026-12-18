@@ -117,11 +117,12 @@ def _mirror(drawing: Drawing) -> Drawing:
     return Drawing([[(1 - x, y) for x, y in s] for s in drawing.strokes])
 
 
-def _turn(drawing: Drawing, quarter_turns: int) -> Drawing:
-    strokes = drawing.strokes
-    for _ in range(quarter_turns % 4):
-        strokes = [[(1 - y, x) for x, y in s] for s in strokes]
-    return Drawing(strokes)
+def _rotate(drawing: Drawing, degrees: float) -> Drawing:
+    """Turned about the middle: an arrow points any way a hand draws it."""
+    a = math.radians(degrees)
+    cos, sin = math.cos(a), math.sin(a)
+    return Drawing([[(0.5 + (x - 0.5) * cos - (y - 0.5) * sin, 0.5 + (x - 0.5) * sin + (y - 0.5) * cos) for x, y in s]
+                    for s in drawing.strokes])
 
 
 def _sun(rays: int) -> Drawing:
@@ -214,7 +215,7 @@ def _house(door: bool) -> Drawing:
 
 TEMPLATES: dict[str, list[Drawing]] = {
     "ball": [Drawing([_circle(0.5, 0.5, 0.45)])],
-    "sun": [_sun(8), _sun(6)],
+    "sun": [_sun(8), _sun(6), _sun(12)],
     "house": [_house(False), _house(True)],
     "heart": [_heart(False), _heart(True)],
     "star": [_star(True), _star(False)],
@@ -222,7 +223,7 @@ TEMPLATES: dict[str, list[Drawing]] = {
     "tree": [_tree(True), _tree(False)],
     "cat": [_cat(False), _cat(True)],
     "cup": [_cup(False), _cup(True), _mirror(_cup(False))],
-    "arrow": [_turn(_arrow(), k) for k in range(4)],
+    "arrow": [_rotate(_arrow(), 45 * k) for k in range(8)],  # the four ways, and the diagonals
     "smiley face": [_smiley(False), _smiley(True)],
     "moon": [_moon(), _mirror(_moon())],
 }
