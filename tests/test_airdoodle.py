@@ -397,6 +397,9 @@ def test_the_page_shows_the_drawing_and_is_a_pad():
     try:
         page = urllib.request.urlopen(viewer.url, timeout=5).read().decode()
         assert "Air <span>Doodle</span>" in page
+        # Posts sent together could arrive swapped (a release before its press: 7 in 100 in Chrome),
+        # leaving the pen down; the page sends each once the one before is answered.
+        assert "posted = posted.then(() => fetch(" in page
         post = urllib.request.Request(viewer.url + "pad", data=json.dumps({"x": 0.2, "y": 0.7, "down": True}).encode(), method="POST")
         assert urllib.request.urlopen(post, timeout=5).status == 204
         ((_, hand),) = pad.take(1.0)

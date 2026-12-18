@@ -185,14 +185,16 @@ new EventSource("/events").onmessage = e => {
   status.textContent = state.status;
   draw(state.pad_strokes || state.strokes);
 };
-let last = 0;
+let last = 0, posted = Promise.resolve();
 function send(e, down, force) {
   if (!pad) return;
   const now = performance.now();
   if (!force && now - last < 60) return;
   last = now;
   const r = canvas.getBoundingClientRect();
-  fetch("/pad", {method: "POST", body: JSON.stringify({x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height, down})});
+  const body = JSON.stringify({x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height, down});
+  // One at a time: sent together, a release could reach the game before the press it follows.
+  posted = posted.then(() => fetch("/pad", {method: "POST", body})).catch(() => {});
 }
 let pressed = false;
 function gone() { if (pad && pressed) navigator.sendBeacon("/pad", JSON.stringify({gone: true})); pressed = false; }
