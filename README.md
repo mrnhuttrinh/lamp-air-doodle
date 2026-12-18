@@ -70,12 +70,21 @@ against the API.
 git clone https://github.com/mrnhuttrinh/lamp-air-doodle && cd lamp-air-doodle
 uv venv && . .venv/bin/activate
 uv pip install -e .
+pai sim                       # terminal 1: the simulated lamp; it prints an `export ROBOT=...` line
+```
 
-pai sim                       # terminal 1: the simulated lamp (pai mirror shows it in 3D)
-export ROBOT=127.0.0.1:8765   # in the other terminals
+Then two more terminals, each in the same folder:
+
+```sh
+. .venv/bin/activate
+export ROBOT=127.0.0.1:8765   # the line pai sim printed
 airdoodle play                # terminal 2: the game; open the live page it prints
 python demo/run_demo.py fish  # terminal 3: a recorded hand draws a fish for the lamp
 ```
+
+Port 8765 taken? `pai sim --port PORT`, and export that. In a hurry, the second terminal is enough:
+`airdoodle play --hands replay --replay fish` plays the recording itself, one round.
+`pai mirror` shows the lamp in 3D.
 
 The simulator has no hand to see, so `demo/run_demo.py` puts a recorded one on the lamp's
 `humans/hands/tracked` topic, as the lamp's eyes would. The game reads that topic and can't tell
@@ -108,9 +117,10 @@ sent while a move plays cuts it short, and on `pai sim` a nod sent just as a mov
 
 **Read this first:** the lamp's own docs list `humans/hands/tracked` as published by *"Eyes (when
 built)"*. lamp-control, `lampos` and the simulator already carry hand tracks, but we found no hand
-tracker in the eyes' code. Until a lamp's eyes send hands, the game on a real lamp waits and
-nothing is drawn. Everything below follows the docs and was tested only against `lampos`'s fake
-lamp.
+tracker in the eyes' code, and lamp-control's own docs (control.md) say lamp-body doesn't know
+`follow` yet. Until both are built, `--hands lamp` either stops at once, saying the lamp doesn't
+follow a hand yet, or waits and nothing is drawn. Everything below follows the docs and was tested
+only against `lampos`'s fake lamp.
 
 The lamp's eyes look for a hand only while a paired computer has the head **follow** one (a
 `look` at `hand`), so Air Doodle pairs with `lampos` and asks for that:
@@ -149,7 +159,7 @@ draw big and slowly.
 
 ```
 hand (lamp's topic, lampos, the pad, or a recording)
-  └─ pen: closed = down, open = up; held open 1.5 s or gone 1 s = done
+  └─ pen: closed = down, open = up; held open 1.5 s, gone 1 s, or a minute of drawing = done
        └─ drawing (as you see it: mirrored from the camera, the head's turn added back)
             └─ guessers in turn: the lamp's think/fast (text grid) → offline recognizer
                  └─ the lamp: blue while drawing, purple + "hmm" move, nod + the guess
@@ -185,7 +195,7 @@ circles, arcs and lines; no dataset is used.
 | `--replay NAME` | | with `--hands replay`: `fish`, `cat`, ... or a path |
 | `--guesser auto\|lamp\|offline\|claude` | `auto` | `auto` and `lamp`: the lamp's model, then offline; `claude`: Claude, then offline |
 | `--model` | `claude-opus-5-5` | with `--guesser claude` |
-| `--rounds N` | `0` (until stopped) | |
+| `--rounds N` | `0` (until stopped) | with `--hands replay`, `1`: a recording holds one drawing |
 | `--save DIR` | off | keep each drawing as a PNG |
 | `--no-viewer`, `--port` | page on, `8770` | the live page on 127.0.0.1 |
 | `--fov` | `62` | the camera's field of view across, in degrees |
@@ -199,7 +209,7 @@ uv pip install -e '.[test]'
 pytest -q
 ```
 
-25 tests, all on fakes: no lamp, no simulator, no network. They use `pai.testing`'s fake bridge
+32 tests, all on fakes: no lamp, no simulator, no network. They use `pai.testing`'s fake bridge
 (with `think/fast` answering JSON, the simulator's stand-in sentence, or nothing), `lampos`'s
 `FakeLamp` for the follow and the hand events (skipped without `lampos`), and a stand-in Claude
 client. They cover:
@@ -211,7 +221,8 @@ client. They cover:
 - every recording;
 - the defensive reading of answers and the fallbacks;
 - two whole rounds;
-- the live page and the pad.
+- the live page and the pad (a pause with the button held, a circle staying round, bad presses);
+- the command's one-line answers to common mistakes.
 
 ## Known limits
 

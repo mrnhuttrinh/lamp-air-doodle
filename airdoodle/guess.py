@@ -14,7 +14,7 @@ import pai
 from .drawing import Drawing
 from .shapes import Recognizer
 
-# The offline recognizer's bars, from its distances (tests/test_shapes.py measures them): a
+# The offline recognizer's bars, from its distances (tests/test_airdoodle.py holds them to it): a
 # shaky copy of a doodle it knows comes within 1.6, random scribbles stay past 1.5 and mostly
 # past 2.2.
 CANT_TELL = 1.9
