@@ -20,6 +20,9 @@ class PadHands(Feed):
     """The viewer page as the hand: what's drawn on it, as the lamp's eyes would tell it."""
 
     name = "the drawing pad in the viewer"
+    # The page tells a press only as the pointer moves, so a pause with the button held is
+    # silence, not a hand gone; it tells a release, and `gone` when the page goes away.
+    silent_means_gone = False
 
     def pressed(self, x: float, y: float, down: bool) -> None:
         # The page is as the person sees it; the camera's picture is its mirror.
@@ -174,9 +177,12 @@ function send(e, down, force) {
   fetch("/pad", {method: "POST", body: JSON.stringify({x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height, down})});
 }
 let pressed = false;
+function gone() { if (pad && pressed) navigator.sendBeacon("/pad", JSON.stringify({gone: true})); pressed = false; }
 canvas.addEventListener("pointerdown", e => { pressed = true; canvas.setPointerCapture(e.pointerId); send(e, true, true); });
 canvas.addEventListener("pointermove", e => { if (pressed) send(e, true, false); });
 canvas.addEventListener("pointerup", e => { pressed = false; send(e, false, true); });
+canvas.addEventListener("pointercancel", gone);  // the hand left the picture
+window.addEventListener("pagehide", gone);
 </script>
 </body></html>
 """

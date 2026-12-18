@@ -1,6 +1,7 @@
 import json
 import math
 import random
+import threading
 import time
 import urllib.request
 
@@ -366,6 +367,23 @@ def test_the_page_shows_the_drawing_and_is_a_pad():
         assert line.startswith("data: ") and json.loads(line[6:])["status"] == "I think it's a fish!"
     finally:
         viewer.close()
+
+
+def test_a_still_press_on_the_pad_is_still_drawing(bridge):
+    # The page tells a press only as the pointer moves: a pause at a corner, the button held, is
+    # silence, and silence mustn't end the drawing as a hand gone from the picture would.
+    pad, said = PadHands(), []
+    game = Game(pad, Guessers([ShapeGuesser()], log=said.append), log=said.append)
+    playing = threading.Thread(target=game.round)
+    playing.start()
+    time.sleep(0.3)
+    for i in range(11):
+        pad.pressed(0.2 + 0.06 * i, 0.5, down=True)
+        time.sleep(1.3 if i == 5 else 0.05)
+    pad.pressed(0.8, 0.5, down=False)
+    playing.join(15)
+    game.close()
+    assert "drew: 1 stroke(s), 11 points" in said
 
 
 # A real lamp's hands, through lampos's fake lamp
