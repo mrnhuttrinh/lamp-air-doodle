@@ -3,6 +3,7 @@ import math
 import random
 import threading
 import time
+import urllib.error
 import urllib.request
 
 import pai
@@ -365,6 +366,21 @@ def test_the_page_shows_the_drawing_and_is_a_pad():
         with urllib.request.urlopen(viewer.url + "events", timeout=5) as events:
             line = events.readline().decode()
         assert line.startswith("data: ") and json.loads(line[6:])["status"] == "I think it's a fish!"
+    finally:
+        viewer.close()
+
+
+def test_the_pad_refuses_a_press_it_cant_place():
+    # json takes NaN, and a NaN press ended the game in a traceback once it reached the drawing.
+    pad = PadHands()
+    viewer = Viewer(port=0, pad=pad)
+    try:
+        for body in (b'{"x": NaN, "y": 0.5, "down": true}', b'{"x": 0.5, "y": Infinity, "down": true}', b"[]", b"not json", b'{"x": 1}'):
+            post = urllib.request.Request(viewer.url + "pad", data=body, method="POST")
+            with pytest.raises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(post, timeout=5)
+            assert refused.value.code == 400, body
+        assert pad.take(0.2) == []
     finally:
         viewer.close()
 

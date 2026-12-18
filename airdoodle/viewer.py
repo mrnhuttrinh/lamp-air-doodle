@@ -8,6 +8,7 @@ Only on 127.0.0.1; the page keeps nothing.
 from __future__ import annotations
 
 import json
+import math
 import socketserver
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -89,10 +90,15 @@ class Viewer:
                     return
                 try:
                     data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0")) or 0) or b"{}")
+                    if not isinstance(data, dict):
+                        raise TypeError("not an object")
                     if data.get("gone"):
                         viewer.pad.left()
                     else:
-                        viewer.pad.pressed(float(data["x"]), float(data["y"]), bool(data["down"]))
+                        x, y = float(data["x"]), float(data["y"])
+                        if not (math.isfinite(x) and math.isfinite(y)):  # json takes NaN; a drawing can't
+                            raise ValueError("not a place on the page")
+                        viewer.pad.pressed(x, y, bool(data["down"]))
                 except (ValueError, KeyError, TypeError):
                     self.send_error(400)
                     return
