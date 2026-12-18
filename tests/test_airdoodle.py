@@ -1,3 +1,4 @@
+import hashlib
 import json
 import math
 import random
@@ -15,7 +16,7 @@ from airdoodle import __version__, cli
 from airdoodle.cli import RECORDINGS, main
 from airdoodle.drawing import Drawing
 from airdoodle.game import Game
-from airdoodle.guess import ClaudeGuesser, Guess, GuessError, Guessers, LampGuesser, ShapeGuesser, parse
+from airdoodle.guess import AgentGuesser, ClaudeGuesser, Guess, GuessError, Guessers, LampGuesser, ShapeGuesser, parse
 from airdoodle.hands import Gaze, HandTrack, Pen, ReplayHands, load_track, record, track_from
 from airdoodle.shapes import TEMPLATES, Recognizer, wobble
 from airdoodle.viewer import PadHands, Viewer
@@ -515,6 +516,175 @@ def test_a_lamp_that_cant_follow_a_hand_is_said_plainly():
         feed.run(lamp["fake"].__aexit__(None, None, None))
         feed._lamp = None
         feed.close()
+
+
+# The lamp's agent (think/slow), for a lamp whose think/fast is off
+
+
+def agent_answers(bridge, text: str, agent=None):
+    from pai.testing import FakeAgent
+
+    return (agent or FakeAgent)(bridge, answer=text, fast=True)
+
+
+def test_the_lamps_agent_gets_the_drawing_as_text_and_keeps_quiet(bridge):
+    agent = agent_answers(bridge, '{"guess": "fish", "runner_up": "leaf", "sure": true}')
+    guess = AgentGuesser(timeout=10).guess(drawn("fish"))
+    assert guess == Guess("fish", "leaf", True, "the lamp's agent")
+    (request,) = calls(bridge, "think/slow")
+    assert request["say"] is False  # the answer is the game's to say, not the lamp's
+    assert len(request["task"].encode()) <= 3000 and "#" in request["task"] and "JSON" in request["task"]
+    assert agent.says == [False]
+
+
+def test_a_big_drawing_still_fits_the_agents_task():
+    rng = random.Random(3)
+    drawing = Drawing([[(rng.random(), rng.random()) for _ in range(30)] for _ in range(40)])
+    task = AgentGuesser(width=40).task(drawing)
+    assert len(task.encode()) <= 3000 and "more strokes" in task
+
+
+def test_the_simulators_agent_is_asked_once(bridge):
+    agent_answers(bridge, "Here is a stand-in plan, as no agent runs here. Tomorrow looks sunny.")
+    guesser, said = AgentGuesser(timeout=10), []
+    guessers = Guessers([guesser, ShapeGuesser()], log=said.append)
+    assert guessers.guess(drawn("star")).by == "offline recognizer"
+    assert guessers.guess(drawn("star")).by == "offline recognizer"
+    assert len(calls(bridge, "think/slow")) == 1  # the stand-in says no agent will come
+    assert "not asked again" in said[-1]
+
+
+def test_a_lamp_that_would_say_the_answer_aloud_is_asked_once(bridge):
+    from pai.testing import FakeAgent
+
+    class Older(FakeAgent):  # a bridge from before `say`: refuses it, then says every answer
+        def _start(self, request):
+            if "say" in request:
+                raise RuntimeError("expected {task: string}")
+            return super()._start(request)
+
+    agent_answers(bridge, '{"guess": "cup", "runner_up": null, "sure": true}', agent=Older)
+    guesser = AgentGuesser(timeout=10)
+    assert guesser.guess(drawn("cup")).best == "cup"
+    with pytest.raises(GuessError, match="aloud"):
+        guesser.guess(drawn("cup"))
+
+
+def test_auto_asks_the_chat_model_then_the_agent_then_the_recognizer(bridge):
+    think_fast_answers(bridge, STAND_IN)
+    agent_answers(bridge, '{"guess": "house", "runner_up": "tent", "sure": false}')
+    chosen = cli.guessers("auto", agent_timeout=10)
+    assert chosen.names == ["the lamp's chat model", "the lamp's agent", "offline recognizer"]
+    assert chosen.guess(drawn("house")) == Guess("house", "tent", False, "the lamp's agent")
+
+
+# The page on the network, and a new drawing from it
+
+
+def test_the_page_on_the_network_needs_its_key():
+    pad = PadHands()
+    viewer = Viewer(port=0, pad=pad, token="s3cret")
+    try:
+        base = f"http://127.0.0.1:{viewer.port}/"
+        for path, data in (("", None), ("events", None), ("pad", b'{"x": 0.5, "y": 0.5, "down": true}'), ("new", b"")):
+            for key in ("", "?t=wrong"):
+                with pytest.raises(urllib.error.HTTPError) as refused:
+                    urllib.request.urlopen(urllib.request.Request(base + path + key, data=data), timeout=5)
+                assert refused.value.code == 403, path + key
+        assert pad.take(0.2) == [] and not pad.fresh.is_set()
+        page = urllib.request.urlopen(base + "?t=s3cret", timeout=5).read().decode()
+        assert '"/pad" + key' in page and '"/events" + key' in page  # the page sends its key on
+        post = urllib.request.Request(base + "pad?t=s3cret", data=b'{"x": 0.5, "y": 0.5, "down": true}')
+        assert urllib.request.urlopen(post, timeout=5).status == 204
+        assert len(pad.take(1.0)) == 1
+        assert urllib.request.urlopen(urllib.request.Request(base + "new?t=s3cret", data=b""), timeout=5).status == 204
+        assert pad.fresh.is_set()
+    finally:
+        viewer.close()
+
+
+def test_a_page_on_the_network_always_has_a_key():
+    with pytest.raises(ValueError):
+        Viewer(port=0, lan=True)
+
+
+def test_new_drawing_throws_the_ink_away_and_starts_again(bridge):
+    pad, said = PadHands(), []
+    game = Game(pad, Guessers([ShapeGuesser()], log=said.append), log=said.append)
+    playing = threading.Thread(target=game.round)
+    playing.start()
+    time.sleep(0.3)
+    for i in range(6):  # a line, then "New drawing"
+        pad.pressed(0.2 + 0.1 * i, 0.2, down=True)
+        time.sleep(0.05)
+    pad.fresh.set()
+    time.sleep(0.3)
+    for i in range(9):  # and another
+        pad.pressed(0.5, 0.2 + 0.07 * i, down=True)
+        time.sleep(0.05)
+    pad.pressed(0.5, 0.8, down=False)
+    playing.join(15)
+    game.close()
+    assert "new drawing (from the page)" in said
+    assert "drew: 1 stroke(s), 9 points" in said
+
+
+def test_a_lamp_gone_ends_the_round_at_once(bridge):
+    from airdoodle.game import LampGone
+
+    game = Game(PadHands(), Guessers([ShapeGuesser()]), log=lambda _: None, alive=lambda: False)
+    started = time.monotonic()
+    with pytest.raises(LampGone):
+        game.round()
+    assert time.monotonic() - started < 1
+
+
+def test_one_missed_joint_reading_keeps_the_last(monkeypatch):
+    from airdoodle import game as game_module
+
+    readings = iter([{"base_yaw": 0.2, "head_pitch": 0.1}, None, {"base_yaw": 0.3, "head_pitch": 0.1}])
+    monkeypatch.setattr(game_module, "joints_now", lambda: next(readings))
+    game = Game(PadHands(), Guessers([ShapeGuesser()]), log=lambda _: None)
+    assert game._joints_now()["base_yaw"] == 0.2
+    assert game._joints_now()["base_yaw"] == 0.2  # not None: no spike to the picture's middle
+    assert game._joints_now()["base_yaw"] == 0.3
+
+
+# The link as a QR code, and the game deployed on the lamp
+
+
+def test_the_link_as_a_qr_code():
+    from airdoodle import qr
+
+    url = "http://lamp-0c89.local:8770/?t=Zk3pQ9xLm2aB"
+    modules = qr.matrix(url)
+    assert len(modules) == 29  # version 3
+    # Read back right by zxing-cpp when it was made (all eight masks, versions 1 to 10 too).
+    bits = "".join("1" if dark else "0" for row in modules for dark in row)
+    assert hashlib.sha256(bits.encode()).hexdigest() == "d0e674bd5cad8c6f6e7881db8547461ccdfda0a2ba1e7fd6caa79d063b58c436"
+    lines = qr.text_lines(url)
+    assert len(lines) == (29 + 8 + 1) // 2 and {len(line) for line in lines} == {29 + 8}
+    with pytest.raises(ValueError):
+        qr.matrix("x" * 400)
+
+
+def test_a_qr_code_reads_back_when_a_reader_is_installed():
+    zxing = pytest.importorskip("zxingcpp")
+    image_module = pytest.importorskip("PIL.Image")
+    from airdoodle import qr
+
+    for url in ("http://192.168.1.20:8770/?t=abc", "http://lamp-0c89.local:8770/?t=" + "k" * 40):
+        modules = qr.matrix(url)
+        side = (len(modules) + 8) * 6
+        picture = image_module.new("L", (side, side), 255)
+        for y, row in enumerate(modules):
+            for x, dark in enumerate(row):
+                if dark:
+                    picture.paste(0, ((x + 4) * 6, (y + 4) * 6, (x + 5) * 6, (y + 5) * 6))
+        assert zxing.read_barcodes(picture)[0].text == url
+
+
+
 
 
 def test_an_arrow_any_way_and_a_sun_with_many_rays():

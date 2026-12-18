@@ -161,6 +161,7 @@ class Feed:
 
     def __init__(self) -> None:
         self._queue: queue.Queue[tuple[float, HandTrack | None]] = queue.Queue()
+        self.fresh = threading.Event()  # set: throw the drawing so far away and start again
 
     def put(self, hand: HandTrack | None, at: float | None = None) -> None:
         self._queue.put((time.monotonic() if at is None else at, hand))

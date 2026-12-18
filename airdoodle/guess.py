@@ -1,10 +1,12 @@
-"""Who guesses what the drawing is: the lamp's own chat model, the offline recognizer, or Claude."""
+"""Who guesses what the drawing is: the lamp's own chat model or its agent, the offline
+recognizer, or Claude."""
 
 from __future__ import annotations
 
 import base64
 import json
 import re
+import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -88,17 +90,78 @@ class LampGuesser:
     def __init__(self, width: int = 28, timeout: float = 15.0) -> None:
         self.width = width
         self.timeout = timeout
+        self._none_here: str | None = None  # a simulator's stand-in: no model will come this run
 
     def prompt(self, drawing: Drawing) -> str:
         return f"The doodle:\n{drawing.ascii(self.width)}\n\n{drawing.summary()}\n\nWhat is it?"
 
     def guess(self, drawing: Drawing) -> Guess:
+        if self._none_here:
+            raise GuessError(self._none_here)
         try:
             text = pai.think_fast(self.prompt(drawing), SYSTEM, persona=False, timeout=self.timeout)
         except pai.LampError as error:
             raise GuessError(f"think/fast: {error}") from error
         if "stand-in answer" in text:  # the simulator answers this way: it runs no model
+            self._none_here = "think/fast has no model here (a stand-in answer); not asked again"
             raise GuessError(f"think/fast has no model here: {text.strip()!r}")
+        return parse(text, by=self.name)
+
+
+TASK_MOST = 3000  # think/slow takes a task of at most 3,000 bytes
+AGENT_TASK = (
+    "A quick drawing game; answer at once, without tools, searches or files. "
+    "Someone drew a simple doodle for me, your lamp, and I need one guess of what it shows. "
+    "Below it is as a grid of characters, '#' for the line and '.' for empty space, top row first, "
+    "then a note on each stroke. Reply with one line of JSON and nothing else: "
+    '{"guess": "<noun>", "runner_up": "<noun>", "sure": true|false}. Each noun is a singular everyday '
+    'object, one to three plain words, like "fish" or "coffee cup". If it is only scribbles, reply '
+    '{"guess": null, "runner_up": null, "sure": false}.'
+)
+
+
+class AgentGuesser:
+    """The lamp's agent (think/slow, OpenClaw or Hermes on the lamp): slower than its chat model,
+    a few seconds to a minute, but there on a lamp whose think/fast is off. It also reads text
+    only, so it gets the same grid. Its answer is asked to stay unsaid (`say` false); a lamp from
+    before that says every answer aloud, so once it would, it isn't asked again."""
+
+    name = "the lamp's agent"
+
+    def __init__(self, width: int = 28, timeout: float = 60.0) -> None:
+        self.width = width
+        self.timeout = timeout
+        self._none_here: str | None = None
+
+    def task(self, drawing: Drawing) -> str:
+        summary = drawing.summary().splitlines()
+        if len(summary) > 13:  # a dozen strokes say enough
+            summary = [*summary[:13], f"(and {len(summary) - 13} more strokes)"]
+        width = self.width
+        while True:
+            text = f"{AGENT_TASK}\n\nThe doodle:\n{drawing.ascii(width)}\n\n" + "\n".join(summary)
+            if len(text.encode()) <= TASK_MOST or width <= 12:
+                return text[:TASK_MOST]
+            width -= 2
+
+    def guess(self, drawing: Drawing) -> Guess:
+        if self._none_here:
+            raise GuessError(self._none_here)
+        with warnings.catch_warnings(record=True) as warned:
+            warnings.simplefilter("always", pai.LampWarning)
+            try:
+                answer = pai.think_slow(self.task(drawing), timeout=self.timeout, say=False)
+            except pai.LampError as error:
+                raise GuessError(f"think/slow: {error}") from error
+        if any(issubclass(w.category, pai.LampWarning) for w in warned):
+            # This lamp says each answer aloud (a build from before `say`): not asked again.
+            self._none_here = "this lamp says its agent's answers aloud; not asked again"
+        text = str(answer or "")
+        if not text.strip():
+            raise GuessError("think/slow finished without an answer")
+        if "stand-in" in text and "no agent runs here" in text:  # pai sim's own plan
+            self._none_here = "think/slow has no agent here (a stand-in answer); not asked again"
+            raise GuessError("think/slow has no agent here: a stand-in answer")
         return parse(text, by=self.name)
 
 
@@ -184,6 +247,7 @@ class Guessers:
     def __init__(self, guessers: Sequence[Guesser], log: Callable[[str], None] = print) -> None:
         self.guessers = list(guessers)
         self.log = log
+        self.asking: Callable[[str], None] = lambda name: None  # told before each one is asked
 
     @property
     def names(self) -> list[str]:
@@ -191,6 +255,7 @@ class Guessers:
 
     def guess(self, drawing: Drawing) -> Guess:
         for guesser in self.guessers:
+            self.asking(guesser.name)
             try:
                 return guesser.guess(drawing)
             except GuessError as why:

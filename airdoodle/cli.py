@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import signal
 import sys
 import time
@@ -11,9 +12,9 @@ from pathlib import Path
 
 import pai
 
-from . import __version__
-from .game import Game
-from .guess import ClaudeGuesser, Guessers, LampGuesser, ShapeGuesser
+from . import __version__, qr
+from .game import Game, LampGone
+from .guess import AgentGuesser, ClaudeGuesser, Guessers, LampGuesser, ShapeGuesser
 from .hands import BusHands, Feed, Gaze, LamposHands, ReplayHands, TOPIC
 from .viewer import PadHands, Viewer
 
@@ -35,16 +36,25 @@ def main(argv: list[str] | None = None) -> int:
                            "what demo/run_demo.py puts there), the viewer page as a drawing pad, a real lamp "
                            "paired with lampos (its head follows your hand), or a recording")
     play.add_argument("--replay", type=Path, help="with --hands replay: a recording (a name in airdoodle/drawings, or a path)")
-    play.add_argument("--guesser", choices=["auto", "lamp", "offline", "claude"], default="auto",
-                      help="auto (default): the lamp's own chat model, else the offline recognizer; "
-                           "claude: Claude looks at the drawing (your own credentials), else the offline recognizer")
+    play.add_argument("--guesser", choices=["auto", "lamp", "agent", "offline", "claude"], default="auto",
+                      help="auto (default): the lamp's own chat model, else the lamp's agent (slower), else the "
+                           "offline recognizer; lamp: only the chat model, then offline; agent: only the agent, then "
+                           "offline; claude: Claude looks at the drawing (your own credentials), else offline")
+    play.add_argument("--agent-timeout", type=_at_least(5), default=60.0,
+                      help="how long the lamp's agent may take to answer, in seconds")
     play.add_argument("--model", default="claude-opus-5-5", help="with --guesser claude: the model")
     play.add_argument("--rounds", type=_at_least(0, int), help="how many drawings (0: until stopped, the default; "
                                                               "with --hands replay, one: a recording holds one drawing)")
     play.add_argument("--no-intro", action="store_true", help="skip the spoken how-to")
     play.add_argument("--save", type=Path, help="keep each drawing as a PNG in this folder")
     play.add_argument("--no-viewer", action="store_true", help="don't serve the live page")
-    play.add_argument("--port", type=_at_least(0, int, below=65536), default=8770, help="the live page's port on 127.0.0.1")
+    play.add_argument("--port", type=_at_least(0, int, below=65536), default=8770, help="the live page's port")
+    play.add_argument("--lan", action="store_true",
+                      help="serve the page on this computer's network too, so a phone on the same Wi-Fi can draw; "
+                           "its link carries a random key, and a request without it is refused")
+    play.add_argument("--token", help="with --lan: the page's key, instead of a random one")
+    play.add_argument("--wait", type=_at_least(0), default=120.0,
+                      help="end the game after this many seconds without a drawing (0: wait as long as it takes)")
     play.add_argument("--fov", type=_at_least(1, below=180), default=62.0, help="the camera's field of view across, in degrees")
     play.add_argument("--lamp", help="with --hands lamp: the paired lamp's id")
     play.add_argument("--host", help="with --hands lamp: the lamp's address")
@@ -99,13 +109,14 @@ def _recordings() -> list[str]:
     return sorted(p.stem for p in RECORDINGS.glob("*.json"))
 
 
-def guessers(choice: str, model: str = "claude-opus-5-5") -> Guessers:
+def guessers(choice: str, model: str = "claude-opus-5-5", agent_timeout: float = 60.0) -> Guessers:
     chosen = {
-        "auto": [LampGuesser(), ShapeGuesser()],
-        "lamp": [LampGuesser(), ShapeGuesser()],
-        "offline": [ShapeGuesser()],
-        "claude": [ClaudeGuesser(model), ShapeGuesser()],
-    }[choice]
+        "auto": lambda: [LampGuesser(), AgentGuesser(timeout=agent_timeout), ShapeGuesser()],
+        "lamp": lambda: [LampGuesser(), ShapeGuesser()],
+        "agent": lambda: [AgentGuesser(timeout=agent_timeout), ShapeGuesser()],
+        "offline": lambda: [ShapeGuesser()],
+        "claude": lambda: [ClaudeGuesser(model), ShapeGuesser()],
+    }[choice]()
     return Guessers(chosen, log=log)
 
 
@@ -118,8 +129,10 @@ def _rounds(args: argparse.Namespace) -> int:
 def _play(args: argparse.Namespace) -> int:
     gaze = Gaze(args.fov, follow=args.hands == "lamp")
     feed = _feed(args, gaze)
+    token = (args.token or secrets.token_urlsafe(9)) if args.lan else args.token
     try:
-        viewer = None if args.no_viewer else Viewer(args.port, feed if isinstance(feed, PadHands) else None)
+        viewer = None if args.no_viewer else Viewer(
+            args.port, feed if isinstance(feed, PadHands) else None, lan=args.lan, token=token, fresh=feed.fresh)
     except OSError as taken:
         raise SystemExit(f"airdoodle: the live page can't have port {args.port} ({taken.strerror}): "
                          "choose another with --port, or play with --no-viewer") from None
@@ -130,11 +143,16 @@ def _play(args: argparse.Namespace) -> int:
             viewer.close()
         raise SystemExit(f"airdoodle: {error}") from None
     signal.signal(signal.SIGTERM, _stop)
+    code = 0
     with lamp:
-        game = Game(feed, guessers(args.guesser, args.model), gaze, log, viewer, args.save)
+        game = Game(feed, guessers(args.guesser, args.model, args.agent_timeout), gaze, log, viewer, args.save,
+                    wait_for_ink=args.wait, alive=lambda: not lamp.closed)
         log(f"hands: {feed.name}; guesses: {' then '.join(game.guessers.names)}")
         if viewer:
-            log(f"live page: {viewer.url}")
+            for url in viewer.urls:
+                log(f"live page: {url}")
+            if args.lan:
+                print("\n".join(qr.text_lines(viewer.urls[0])), flush=True)
         if args.hands == "topic":
             log(f"waiting for a hand on {TOPIC} (on pai sim: run demo/run_demo.py, or play with --hands pad)")
         try:
@@ -148,12 +166,18 @@ def _play(args: argparse.Namespace) -> int:
             log(f"played {played} round(s)")
         except KeyboardInterrupt:
             log("stopped")
+        except (LampGone, pai.NotConnected) as gone:
+            # Ends now, not after the wait for a drawing: a program deployed on the lamp is started
+            # again by the lamp, and on a computer, start it again once the lamp is back.
+            log(f"the lamp is gone ({gone}); stopping")
+            code = 1
         finally:
             game.close()
             feed.close()
             if viewer:
                 viewer.close()
-    return 0
+    return code
+
 
 
 def doctor() -> int:
