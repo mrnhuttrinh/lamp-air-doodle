@@ -1,6 +1,7 @@
 import json
 import math
 import random
+import socket
 import threading
 import time
 import urllib.error
@@ -84,6 +85,33 @@ def test_a_replay_plays_its_one_drawing_and_ends(monkeypatch):
     main(["play", "--hands", "replay", "--replay", "fish", "--rounds", "3"])
     main(["play", "--hands", "pad"])
     assert rounds == [1, 3, 0]
+
+
+def test_a_mistake_is_said_in_one_line_not_a_traceback(monkeypatch, capsys):
+    monkeypatch.setattr(pai, "run", lambda play: play())
+    with pytest.raises(SystemExit) as stopped:
+        main(["play", "--hands", "replay", "--replay", "fsh"])
+    assert "no recording 'fsh'" in str(stopped.value.code) and "fish" in str(stopped.value.code)
+    for wrong in (["--port", "99999"], ["--fov", "0"], ["--rounds", "-1"]):
+        with pytest.raises(SystemExit):
+            main(["play", *wrong])
+        assert f"argument {wrong[0]}" in capsys.readouterr().err
+    with socket.socket() as taken:  # the live page's port, already someone's
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        with pytest.raises(SystemExit) as stopped:
+            main(["play", "--hands", "pad", "--port", str(taken.getsockname()[1])])
+    assert "can't have port" in str(stopped.value.code) and "--no-viewer" in str(stopped.value.code)
+    monkeypatch.setenv("ROBOT", f"127.0.0.1:{_free_port()}")  # no lamp there
+    with pytest.raises(SystemExit) as stopped:
+        main(["play", "--no-viewer"])
+    assert str(stopped.value.code).startswith("airdoodle: could not connect")
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 # Hands and the pen
@@ -459,5 +487,28 @@ def test_a_real_lamps_hand_events_and_follow():
     finally:
         feed.run(feed._stop())
         feed.run(fake.__aexit__(None, None, None))
+        feed._lamp = None
+        feed.close()
+
+
+def test_a_lamp_that_cant_follow_a_hand_is_said_plainly():
+    # control.md: today's lamp-body doesn't know `follow` yet, so this is what a real lamp says now.
+    testing = pytest.importorskip("lampos.testing")
+    from airdoodle.hands import LamposHands
+
+    lamp = {}
+
+    async def connect():
+        lamp["fake"] = testing.FakeLamp(grants=("body", "look", "light", "speak"), follows_hand=False)
+        await lamp["fake"].__aenter__()
+        return await lamp["fake"].connect()
+
+    feed = LamposHands(connect)
+    try:
+        with pytest.raises(RuntimeError, match="--hands lamp: .*doesn't follow a hand yet"):
+            feed.start()
+    finally:
+        feed.run(feed._stop())
+        feed.run(lamp["fake"].__aexit__(None, None, None))
         feed._lamp = None
         feed.close()

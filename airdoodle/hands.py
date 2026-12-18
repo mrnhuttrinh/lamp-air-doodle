@@ -258,7 +258,10 @@ class LamposHands(Feed):
 
     def start(self) -> None:
         self._thread.start()
-        self.run(self._start())
+        try:
+            self.run(self._start())
+        except Exception as error:  # not paired, a grant missing, no answer, a lamp that can't follow yet
+            raise RuntimeError(f"--hands lamp: {error or type(error).__name__}") from error
 
     async def _start(self) -> None:
         self._lamp = await self._connect()

@@ -44,8 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     play.add_argument("--no-intro", action="store_true", help="skip the spoken how-to")
     play.add_argument("--save", type=Path, help="keep each drawing as a PNG in this folder")
     play.add_argument("--no-viewer", action="store_true", help="don't serve the live page")
-    play.add_argument("--port", type=int, default=8770, help="the live page's port on 127.0.0.1")
-    play.add_argument("--fov", type=float, default=62.0, help="the camera's field of view across, in degrees")
+    play.add_argument("--port", type=_at_least(0, int, below=65536), default=8770, help="the live page's port on 127.0.0.1")
+    play.add_argument("--fov", type=_at_least(1, below=180), default=62.0, help="the camera's field of view across, in degrees")
     play.add_argument("--lamp", help="with --hands lamp: the paired lamp's id")
     play.add_argument("--host", help="with --hands lamp: the lamp's address")
 
@@ -60,11 +60,13 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _at_least(least: float, kind: type = float):
+def _at_least(least: float, kind: type = float, below: float | None = None):
     def read(text: str):
         value = kind(text)
         if not value >= least:
             raise argparse.ArgumentTypeError(f"{text}: {least:g} at least")
+        if below is not None and not value < below:
+            raise argparse.ArgumentTypeError(f"{text}: under {below:g}")
         return value
 
     read.__name__ = kind.__name__  # argparse names the type in its "invalid int value" message
@@ -79,13 +81,22 @@ def _feed(args: argparse.Namespace, gaze: Gaze) -> Feed:
     if args.hands == "pad":
         return PadHands(gaze)
     if args.hands == "lamp":
-        return LamposHands.paired(args.lamp, args.host)
+        try:
+            return LamposHands.paired(args.lamp, args.host)
+        except RuntimeError as missing:
+            raise SystemExit(f"airdoodle: {missing}") from None
     if args.hands == "replay":
         if args.replay is None:
-            raise SystemExit("--hands replay needs --replay NAME (one of: " + ", ".join(sorted(p.stem for p in RECORDINGS.glob("*.json"))) + ")")
+            raise SystemExit(f"--hands replay needs --replay NAME (one of: {', '.join(_recordings())})")
         path = args.replay if args.replay.exists() else RECORDINGS / f"{args.replay}.json"
+        if not path.exists():
+            raise SystemExit(f"--replay: no recording {str(args.replay)!r} (one of: {', '.join(_recordings())}, or a path)")
         return ReplayHands(path)
     return BusHands()
+
+
+def _recordings() -> list[str]:
+    return sorted(p.stem for p in RECORDINGS.glob("*.json"))
 
 
 def guessers(choice: str, model: str = "claude-opus-5-5") -> Guessers:
@@ -105,11 +116,21 @@ def _rounds(args: argparse.Namespace) -> int:
 
 
 def _play(args: argparse.Namespace) -> int:
-    signal.signal(signal.SIGTERM, _stop)
     gaze = Gaze(args.fov, follow=args.hands == "lamp")
     feed = _feed(args, gaze)
-    viewer = None if args.no_viewer else Viewer(args.port, feed if isinstance(feed, PadHands) else None)
-    with pai.connect():
+    try:
+        viewer = None if args.no_viewer else Viewer(args.port, feed if isinstance(feed, PadHands) else None)
+    except OSError as taken:
+        raise SystemExit(f"airdoodle: the live page can't have port {args.port} ({taken.strerror}): "
+                         "choose another with --port, or play with --no-viewer") from None
+    try:
+        lamp = pai.connect()
+    except pai.NotConnected as error:  # most often: pai sim isn't running, or ROBOT isn't its address
+        if viewer:
+            viewer.close()
+        raise SystemExit(f"airdoodle: {error}") from None
+    signal.signal(signal.SIGTERM, _stop)
+    with lamp:
         game = Game(feed, guessers(args.guesser, args.model), gaze, log, viewer, args.save)
         log(f"hands: {feed.name}; guesses: {' then '.join(game.guessers.names)}")
         if viewer:
@@ -119,7 +140,10 @@ def _play(args: argparse.Namespace) -> int:
         try:
             if not args.no_intro:
                 game.intro()  # before the hands: a hand during the how-to isn't a drawing
-            feed.start()
+            try:
+                feed.start()
+            except RuntimeError as why:  # a real lamp not paired, or one that can't follow a hand yet
+                raise SystemExit(f"airdoodle: {why}") from None
             played = game.play(_rounds(args), intro=False)
             log(f"played {played} round(s)")
         except KeyboardInterrupt:
@@ -161,7 +185,7 @@ def doctor() -> int:
         print(f"Claude (--guesser claude, optional): anthropic installed; credentials {credentials}")
     except ImportError:
         print("Claude (--guesser claude, optional): not installed; the default needs no key")
-    print(f"recordings: {', '.join(sorted(p.stem for p in RECORDINGS.glob('*.json')))}")
+    print(f"recordings: {', '.join(_recordings())}")
     return 0 if ok else 1
 
 
