@@ -5,12 +5,16 @@ from __future__ import annotations
 import argparse
 import os
 import secrets
+import shutil
 import signal
 import sys
+import tempfile
 import time
+import urllib.parse
 from pathlib import Path
 
 import pai
+import pai.client
 
 from . import __version__, qr
 from .game import Game, LampGone
@@ -61,9 +65,20 @@ def main(argv: list[str] | None = None) -> int:
 
     commands.add_parser("doctor", help="what this computer and the lamp offer the game")
 
+    put = commands.add_parser("deploy", help="put the game on the lamp ($ROBOT) to run there by itself, "
+                                             "the drawing pad for phones on its network")
+    put.add_argument("--name", default="air-doodle", help="its name on the lamp (pai apps, pai logs NAME)")
+    put.add_argument("--port", type=_at_least(1024, int, below=65536), default=8770, help="the page's port on the lamp")
+    put.add_argument("--hands", choices=["pad", "topic"], default="pad",
+                     help="pad (default): the page is the hand; topic: the lamp's humans/hands/tracked")
+    put.add_argument("--guesser", choices=["auto", "lamp", "agent", "offline"], default="auto", help="as play's")
+    put.add_argument("--token", help="the page's key, instead of a random one")
+
     args = parser.parse_args(argv)
     if args.command == "doctor":
         return doctor()
+    if args.command == "deploy":
+        return deploy(args)
     if args.command == "play":
         return pai.run(lambda: _play(args))
     parser.print_help()
@@ -178,6 +193,72 @@ def _play(args: argparse.Namespace) -> int:
                 viewer.close()
     return code
 
+
+MAIN = '''"""Air Doodle, as `airdoodle deploy` put it on the lamp: it runs here by itself. Its log
+(`pai logs {name}`) has the page's link."""
+
+import os
+import sys
+
+# A lamp's bridge gives its programs LAMP (lamp-0c89: 127.0.0.1:8765), not the ROBOT the lamp
+# library reads; pai sim gives ROBOT. Before the library is imported.
+os.environ.setdefault("ROBOT", os.environ.get("LAMP", "127.0.0.1:8765"))
+
+from airdoodle.cli import main  # noqa: E402
+
+sys.exit(main({args!r}))
+'''
+
+
+MOST_BYTES = 5 * 1024 * 1024  # a deployed program, all its files
+
+
+def stage(folder: Path, play: list[str], name: str) -> int:
+    """The program's folder: main.py, the airdoodle package, and the lamp library with the
+    websockets it runs on. A lamp's bridge may carry no `pai` for programs (lamp-0c89's says
+    `library: lampos-kit`, and a deploy there crashed with "No module named 'pai'"), and the bridge
+    puts the program's folder first on sys.path, so the program brings its own. Returns its bytes."""
+    shutil.copytree(Path(__file__).parent, folder / "airdoodle", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    for path, data in pai.client._own_library().items():  # pai/… and websockets/…: .py files only
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_bytes(data)
+    (folder / "main.py").write_text(MAIN.format(name=name, args=play))
+    size = sum(f.stat().st_size for f in folder.rglob("*") if f.is_file())
+    if size > MOST_BYTES:
+        raise SystemExit(f"airdoodle deploy: {size:,} bytes, over the lamp's 5 MiB for a program")
+    return size
+
+
+def deploy(args: argparse.Namespace) -> int:
+    """Puts the game on the lamp: the airdoodle package, the lamp library, and a main.py that plays
+    it there with no end, the page on the lamp's own network behind a key (on pai sim, on this
+    computer only)."""
+    token = args.token or secrets.token_urlsafe(9)
+    try:
+        lamp = pai.connect()
+    except pai.NotConnected as error:
+        raise SystemExit(f"airdoodle deploy: {error}") from None
+    with lamp:
+        host = urllib.parse.urlsplit(lamp.url).hostname or "127.0.0.1"
+        here = host in ("localhost", "::1") or host.startswith("127.")  # pai sim, on this computer
+        play = ["play", "--hands", args.hands, "--guesser", args.guesser, "--rounds", "0", "--wait", "0",
+                "--port", str(args.port), "--token", token, *([] if here else ["--lan"])]
+        with tempfile.TemporaryDirectory(prefix="airdoodle-") as folder:
+            program = Path(folder) / args.name
+            stage(program, play, args.name)
+            try:
+                answer = pai.deploy(program, name=args.name)
+            except (pai.LampError, ValueError) as error:
+                raise SystemExit(f"airdoodle deploy: {error}") from None
+    started = answer.get("started") or {}
+    print(f"deployed {args.name} to {host}: {answer.get('files')} files, {answer.get('bytes')} bytes; "
+          f"{started.get('state', 'state unknown')}" + (f", pid {started['pid']}" if started.get("pid") else ""))
+    url = f"http://{host}:{args.port}/?t={token}"
+    print(f"the pad: {url}" + ("" if here else "  (from a phone or computer on the lamp's Wi-Fi)"))
+    print("\n".join(qr.text_lines(url)))
+    print(f"pai logs {args.name} -f    what the lamp is doing, and the page's other addresses")
+    print(f"pai stop {args.name}       stops it (pai start {args.name} again); pai rm {args.name} removes it")
+    return 0 if started.get("state") in ("running", "starting") else 1
 
 
 def doctor() -> int:

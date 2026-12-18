@@ -7,6 +7,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import pai
 import pytest
@@ -684,7 +685,77 @@ def test_a_qr_code_reads_back_when_a_reader_is_installed():
         assert zxing.read_barcodes(picture)[0].text == url
 
 
+def test_deploy_puts_the_game_and_a_main_on_the_lamp(monkeypatch, tmp_path, capsys):
+    sent = {}
 
+    class Lamp:
+        url = "ws://172.168.20.128:8765"
+        closed = False
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def deploy(path, name=None, **_):
+        sent["files"] = sorted(str(p.relative_to(path)) for p in Path(path).rglob("*") if p.is_file())
+        sent["main"] = (Path(path) / "main.py").read_text()
+        sent["name"] = name
+        sent["bytes"] = sum(p.stat().st_size for p in Path(path).rglob("*") if p.is_file())
+        return {"files": len(sent["files"]), "bytes": sent["bytes"], "started": {"state": "running", "pid": 7}}
+
+    monkeypatch.setattr(cli.pai, "connect", lambda *a, **k: Lamp())
+    monkeypatch.setattr(cli.pai, "deploy", deploy)
+    assert main(["deploy", "--token", "k3y"]) == 0
+    out = capsys.readouterr().out
+    assert sent["name"] == "air-doodle"
+    assert "main.py" in sent["files"] and "airdoodle/cli.py" in sent["files"] and "airdoodle/drawings/fish.json" in sent["files"]
+    # The lamp library goes with it: a lamp's bridge may carry no `pai` for programs.
+    assert "pai/__init__.py" in sent["files"] and any(f.startswith("websockets/") for f in sent["files"])
+    assert not any("__pycache__" in f or f.endswith(".pyc") for f in sent["files"])
+    assert sent["bytes"] <= 5 * 1024 * 1024
+    assert "'--lan'" in sent["main"] and "'--token', 'k3y'" in sent["main"] and "'--wait', '0'" in sent["main"]
+    # A lamp gives its programs LAMP, not ROBOT: set before the lamp library is imported.
+    main_py = sent["main"]
+    assert main_py.index('os.environ.setdefault("ROBOT", os.environ.get("LAMP"') < main_py.index("from airdoodle")
+    assert "http://172.168.20.128:8770/?t=k3y" in out and "█" in out
+
+
+def test_deploy_to_the_simulator_keeps_the_page_on_this_computer(monkeypatch, capsys):
+    sent = {}
+
+    class Lamp:
+        url = "ws://127.0.0.1:18765"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def deploy(path, name=None, **_):
+        sent["main"] = (Path(path) / "main.py").read_text()
+        return {"files": 2, "bytes": 1, "started": {"state": "running", "pid": 7}}
+
+    monkeypatch.setattr(cli.pai, "connect", lambda *a, **k: Lamp())
+    monkeypatch.setattr(cli.pai, "deploy", deploy)
+    assert main(["deploy"]) == 0
+    assert "'--lan'" not in sent["main"]
+
+
+def test_the_deployed_game_imports_nothing_the_lamp_lacks():
+    # On the lamp a program has Python's standard library and the lamp library only.
+    import subprocess
+    import sys
+
+    probe = (
+        "import sys; import pai; before = set(sys.modules); import airdoodle.cli, airdoodle.qr; "
+        "extra = {m.split('.')[0] for m in set(sys.modules) - before}; "
+        "print(sorted(m for m in extra if m not in sys.stdlib_module_names and m != 'airdoodle'))"
+    )
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "[]"
 
 
 def test_an_arrow_any_way_and_a_sun_with_many_rays():
@@ -704,3 +775,24 @@ def test_an_arrow_any_way_and_a_sun_with_many_rays():
             for a in (2 * math.pi * k / 12 + 0.2 for k in range(12))]
     disc = [(0.5 + 0.16 * math.cos(2 * math.pi * i / 32), 0.5 + 0.16 * math.sin(2 * math.pi * i / 32)) for i in range(33)]
     assert guesser.guess(Drawing([disc, *rays])).best == "sun"
+
+
+def test_the_deployed_program_runs_on_the_lamps_python(tmp_path):
+    # lamp-0c89 runs Python 3.11.2, with only the program's folder and the bridge's library on its
+    # path, and LAMP set but not ROBOT. The staged folder must compile and start there.
+    import os
+    import shutil
+    import subprocess
+
+    uv = shutil.which("uv")
+    found = subprocess.run([uv, "python", "find", "3.11"], capture_output=True, text=True) if uv else None
+    if not found or found.returncode != 0:
+        pytest.skip("no Python 3.11 here (uv python install 3.11)")
+    python = found.stdout.strip()
+    folder = tmp_path / "air-doodle"
+    cli.stage(folder, ["--version"], "air-doodle")
+    subprocess.run([python, "-m", "compileall", "-q", str(folder)], check=True)
+    env = {k: v for k, v in os.environ.items() if k not in ("ROBOT", "PYTHONPATH")} | {"LAMP": "127.0.0.1:1"}
+    run = subprocess.run([python, "-I", "-c", "import runpy, sys; sys.path.insert(0, '.'); runpy.run_path('main.py', run_name='__main__')"],
+                         cwd=folder, env=env, capture_output=True, text=True)
+    assert run.returncode == 0 and run.stdout.strip() == f"airdoodle {__version__}", run.stderr
