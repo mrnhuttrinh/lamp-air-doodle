@@ -163,10 +163,12 @@ Pillow, compiled code or model files, so:
 
 **How fast.** On a Mac (Apple M4, Python 3.11 `-I`), a 1280 x 960 frame of 105 to 134 kB takes
 13 to 15 ms to decode and 16 ms in all with finding the hand; the tables are built once, in 45 ms.
-The lamp's own processor hasn't been measured: taking it as 12 times slower (anywhere from 7 to
-20), a frame takes about 0.2 s there (0.1 to 0.3 s), so the hand is placed 3 to 5 times a second,
-well under a second after the camera saw it. Two processes taking frames in turn read 1.9 times as
-many on the Mac; Air Doodle uses one, which should keep up with the camera's 5 frames a second.
+On a real lamp (lamp-0c89: aarch64, 8 cores, Python 3.11.2, measured 18 Dec 2026 with the
+decoder alone, deployed as a program), 1280 x 960 frames of 94, 130 and 167 kB took 85, 125 and
+134 ms (median of 5), about 5 times the Mac's; the tables took 315 ms, once. So the lamp keeps up
+with the camera's 5 frames a second with one process, and the hand is placed well under a second
+after the camera saw it. Two processes taking frames in turn read 1.9 times as many on the Mac;
+Air Doodle doesn't need them.
 With no hand for 5 seconds, it reads at most 2 frames a second, to spare the lamp.
 
 **Its limits.**
@@ -188,8 +190,8 @@ With no hand for 5 seconds, it reads at most 2 frames a second, to spare the lam
   picture (the head doesn't follow it).
 - **A palm, not a fingertip.** The point is the middle of the hand's far end, so a bare forearm can
   pull it a little; the drawing's shape is what counts, not where it is.
-- **Unmeasured on a lamp:** how fast its Python runs this, the camera's colours, and whether
-  `camera/jpeg` is mirrored (Air Doodle takes it as the camera sees, like the face boxes).
+- **Unmeasured on a lamp:** the camera's colours, and whether `camera/jpeg` is mirrored (Air
+  Doodle takes it as the camera sees, like the face boxes). Its speed was measured (above).
 
 ## More ways to try it on the simulator
 
