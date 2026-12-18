@@ -26,7 +26,8 @@ pai sim stop                  # when you're done
 
 Press and drag to draw, let go, and wait a moment: the lamp thinks, nods and says its guess
 (`pai mirror` shows it in 3D). **New drawing** starts over. On your phone instead: add `--lan`
-([below](#on-your-phone)). On your own lamp: `airdoodle deploy` ([below](#put-it-on-your-lamp)).
+([below](#on-your-phone)). On your own lamp: `airdoodle deploy` ([below](#put-it-on-your-lamp)), or with
+its own camera as the hand, no phone: `airdoodle deploy --hands camera` ([below](#draw-in-the-air-the-lamp-alone)).
 
 | When | The lamp |
 |---|---|
@@ -124,6 +125,72 @@ lets a program take a port on its Wi-Fi hasn't been checked on a lamp yet: if th
 open from a phone, play from a computer instead (`airdoodle play --hands pad --lan` with `ROBOT`
 set to the lamp).
 
+## Draw in the air, the lamp alone
+
+```sh
+export ROBOT=lamp-1a2b.local
+airdoodle doctor                  # says whether the lamp sends its camera's pictures to programs
+airdoodle deploy --hands camera   # the game on the lamp, its own camera as the hand
+```
+
+No phone, no pairing, no computer once it is deployed: the program on the lamp reads the lamp's
+camera (`camera/jpeg`) and finds your hand itself. **Raise your hand beside your face and hold it
+still** for a moment (the pen gets ready), **draw something big and slow** in the air, then **hold
+still for about 2 seconds** (or drop your hand out of view): the lamp thinks and says its guess.
+Pausing while you draw lifts the pen. The page in the deploy's link shows the drawing as it's
+made. `airdoodle play --hands camera` plays the same way from a computer, the frames coming to it
+over the network.
+
+**How it works: a simple tracker in plain Python, no model.** A lamp's program may bring no numpy,
+Pillow, compiled code or model files, so:
+
+1. **The frame at an eighth of its size.** In a baseline JPEG each 8 x 8 block's first (DC)
+   coefficient is the block's average, so decoding only those gives the picture at 160 x 120, in
+   colour (`airdoodle/jpegdc.py`). The rest of each block must still be read to find the next one,
+   but only skipped: its Huffman codes are looked up several at a time in a table over the next 16
+   bits. It reads 4:2:0, 4:2:2 and 4:4:4 colour, grey, restart markers and frames without Huffman
+   tables (as a camera's motion JPEG has); it refuses a progressive or broken JPEG with a clear error.
+2. **The hand is moving skin.** Shrunk to 80 x 60, a cell is skin when its colour is in a YCbCr
+   skin range, narrowed to your face's own colour when the lamp's eyes give a face
+   (`humans/faces/tracked`), whose box is left out. Of the skin-coloured patches, the hand is the
+   one that moves (with none moving, the biggest), its palm the patch's far end from your body;
+   then it is followed from frame to frame (mean shift). Skin that keeps still for 8 seconds (a
+   wooden desk, an arm on it) stops counting until it moves (`airdoodle/camhands.py`).
+3. **The pen goes by stillness**, as nothing tells an open hand from a fist: up until the hand has
+   been held still for 0.6 s, so raising it into view draws nothing; down while it moves; up while
+   it keeps still, and held still 1.5 s more, the drawing is done. A hand missing for under 0.4 s
+   isn't gone. Strokes come out as you see them: the camera's left is your right.
+
+**How fast.** On a Mac (Apple M4, Python 3.11 `-I`), a 1280 x 960 frame of 105 to 134 kB takes
+13 to 15 ms to decode and 16 ms in all with finding the hand; the tables are built once, in 45 ms.
+The lamp's own processor hasn't been measured: taking it as 12 times slower (anywhere from 7 to
+20), a frame takes about 0.2 s there (0.1 to 0.3 s), so the hand is placed 3 to 5 times a second,
+well under a second after the camera saw it. Two processes taking frames in turn read 1.9 times as
+many on the Mac; Air Doodle uses one, which should keep up with the camera's 5 frames a second.
+With no hand for 5 seconds, it reads at most 2 frames a second, to spare the lamp.
+
+**Its limits.**
+
+- **It needs the lamp to send `camera/jpeg` to programs.** The lamp we tried sends none yet (its
+  software may be older): then the log says `camera: no frame on camera/jpeg in 10 s` and nothing
+  is drawn. `airdoodle doctor` says what yours does.
+- **It has not been run on a real lamp.** It was tried on pictures made on a computer, as JPEGs
+  like the camera's: a photo of a person with the hand cut out and moved along each doodle's path,
+  and drawn scenes. On those, a ball, a house, a star, a heart and a fish were guessed right at 2 to 4
+  frames a second. The simulator's camera is a still test picture: it shows only that the frames
+  are read.
+- **Slow updates: draw big and slow.** At 3 to 5 places a second, a quick flick is a straight line.
+  Draw shapes wider than your head, taking a few seconds each.
+- **Skin colour and light.** Warm light, wooden furniture, beige walls and brown hair can look like
+  skin; a face, once seen, narrows the colour, and still things fade, but a skin-coloured thing
+  that moves can still be taken for your hand. Very dim light, coloured light and gloves don't
+  work. One hand at a time; keep it away from your face (the face's box is left out) and in the
+  picture (the head doesn't follow it).
+- **A palm, not a fingertip.** The point is the middle of the hand's far end, so a bare forearm can
+  pull it a little; the drawing's shape is what counts, not where it is.
+- **Unmeasured on a lamp:** how fast its Python runs this, the camera's colours, and whether
+  `camera/jpeg` is mirrored (Air Doodle takes it as the camera sees, like the face boxes).
+
 ## More ways to try it on the simulator
 
 ```sh
@@ -202,8 +269,11 @@ draw big and slowly.
 
 ## Privacy by design
 
-- **No pictures, ever.** The lamp tells this computer where a palm is (two numbers, open or not),
-  never the camera's picture. Air Doodle keeps only those points, and only for the round.
+- **No pictures leave the lamp.** The lamp tells this computer where a palm is (two numbers, open or
+  not), never the camera's picture. Air Doodle keeps only those points, and only for the round.
+  With `--hands camera` the program reads the camera's frames itself: deployed, on the lamp, in
+  memory, at an eighth of their size, and nothing of them is kept, saved or sent but the palm's
+  place. Played from a computer, the frames come to that computer over your network.
 - **Your drawings stay on your computer.** A drawing is saved only with `--save DIR`. The live page
   is served on 127.0.0.1 and keeps nothing. With `--lan`, or deployed on the lamp, it is on your
   Wi-Fi too, behind a random key in its link: whoever has the link can draw and see the drawing,
@@ -218,8 +288,9 @@ draw big and slowly.
 ## How it works
 
 ```
-hand (lamp's topic, lampos, the pad, or a recording)
-  └─ pen: closed = down, open = up; held open 1.5 s, gone 1 s, or a minute of drawing = done
+hand (lamp's topic, lampos, the lamp's camera read on the lamp, the pad, or a recording)
+  └─ pen: closed = down, open = up (the camera: moving = down, still = up); held open 1.5 s,
+     gone 1 s, or a minute of drawing = done
        └─ drawing (as you see it: mirrored from the camera, the head's turn added back)
             └─ guessers in turn: the lamp's think/fast (text grid) → its think/slow → offline recognizer
                  └─ the lamp: blue while drawing, purple + "hmm" move, nod + the guess
@@ -228,6 +299,8 @@ hand (lamp's topic, lampos, the pad, or a recording)
 | File | |
 |---|---|
 | `airdoodle/hands.py` | hand tracks, the pen, the head-follow correction, and the feeds: the lamp's topic, `lampos`, recordings |
+| `airdoodle/jpegdc.py` | a camera frame at an eighth of its size, colour and all: each JPEG block's average, in plain Python |
+| `airdoodle/camhands.py` | the lamp's camera as the hand: moving skin outside the face, followed, and the pen by stillness |
 | `airdoodle/drawing.py` | a drawing as strokes, as a character grid with a line per stroke, and as a PNG |
 | `airdoodle/shapes.py` | the offline recognizer ($P point clouds) and its 12 doodles, drawn in code |
 | `airdoodle/guess.py` | the guessers (the lamp's model, offline, Claude) and the defensive reading of answers |
@@ -248,12 +321,12 @@ circles, arcs and lines; no dataset is used.
 | Command | |
 |---|---|
 | `airdoodle play` | play rounds until stopped, or until nobody draws for 2 minutes |
-| `airdoodle doctor` | the lamp, its hand topic, its chat model, `lampos`, and Claude's setup |
-| `airdoodle deploy` | put the game on the lamp (`--name`, `--port`, `--hands pad\|topic`, `--guesser`, `--token`) |
+| `airdoodle doctor` | the lamp, its hand topic, its camera's frames, its chat model, `lampos`, and Claude's setup |
+| `airdoodle deploy` | put the game on the lamp (`--name`, `--port`, `--hands pad\|camera\|topic`, `--guesser`, `--token`) |
 
 | Option | Default | |
 |---|---|---|
-| `--hands topic\|pad\|lamp\|replay` | `topic` | the lamp's hand topic; the live page as a pad; a real lamp through `lampos`; a recording |
+| `--hands topic\|pad\|camera\|lamp\|replay` | `topic` | the lamp's hand topic; the live page as a pad; the lamp's camera, the hand found by Air Doodle; a real lamp through `lampos`; a recording |
 | `--replay NAME` | | with `--hands replay`: `fish`, `cat`, ... or a path |
 | `--guesser auto\|lamp\|agent\|offline\|claude` | `auto` | `auto`: the lamp's model, its agent, then offline; `lamp` or `agent`: that one, then offline; `claude`: Claude, then offline |
 | `--agent-timeout` | `60` | seconds the lamp's agent may take |
@@ -274,7 +347,7 @@ uv pip install -e '.[test]'
 pytest -q
 ```
 
-49 tests, all on fakes: no lamp, no simulator, no network. They use `pai.testing`'s fake bridge
+64 tests, all on fakes: no lamp, no simulator, no network. They use `pai.testing`'s fake bridge
 (with `think/fast` answering JSON, the simulator's stand-in sentence, or nothing, and its fake
 agent for `think/slow`), `lampos`'s `FakeLamp` for the follow and the hand events (skipped
 without `lampos`), and a stand-in Claude client. A few skip without their tool: `zxing-cpp` reads
@@ -293,12 +366,20 @@ They cover:
 - the lamp's agent (asked once on the simulator, once on a lamp that would say its answer aloud);
 - the game ending at once when the lamp is gone, and one missed joint reading;
 - `airdoodle deploy`: what it puts on the lamp, and that it imports nothing a lamp lacks;
+- the camera: the DC picture against Pillow's whole decode (4:2:0, 4:2:2, 4:4:4, grey), restart
+  markers, a frame without Huffman tables, a progressive or broken JPEG refused; the hand finder on
+  drawn pictures (the face left out, moving skin first, still skin fading, the face's colour,
+  following); camera frames made with Pillow, through the feed, the pen and a whole round (a
+  circle is a ball), mirroring, a hand gone, a frame missed; `doctor`'s camera line; the camera's
+  code on Python 3.11 `-I` with the standard library only;
 - the command's one-line answers to common mistakes.
 
 ## Known limits
 
 - **No real lamp sends hands yet**, as far as its docs and code show. The real-lamp path follows
-  the docs and passed against `lampos`'s fake lamp only.
+  the docs and passed against `lampos`'s fake lamp only. `--hands camera` finds the hand itself, but
+  needs a lamp that sends `camera/jpeg`, and hasn't run on one (see
+  [Draw in the air, the lamp alone](#draw-in-the-air-the-lamp-alone)).
 - **The head-follow correction is unmeasured.** It adds back `base_yaw` and `head_pitch` only. If
   the lamp also bends its shoulder or elbow to follow, vertical lines come out short. The 62° field
   of view comes from the docs (they give 60° to 78°), not from a measurement of the lens.
@@ -324,8 +405,8 @@ no chat model. The voice in the MP4s is a text-to-speech stand-in.
 
 ## What's next
 
-- The camera's picture (`camera/jpeg`) with a hand-landmark model on the computer: a fingertip
-  instead of a palm, and no need to follow.
+- Run `--hands camera` on a lamp that sends its camera: measure its speed there, and tune the skin
+  colour and the stillness on real frames.
 - Measure the field of view and the follow on a real lamp, and add the shoulder and elbow.
 - Rounds in turn for two people, with the lamp keeping score.
 

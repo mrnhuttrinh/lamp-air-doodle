@@ -251,8 +251,8 @@ new EventSource("/events" + key).onmessage = e => {
   const state = JSON.parse(e.data);
   pad = state.pad;
   document.getElementById("new").hidden = !state.fresh;
-  hint.textContent = pad ? "Press and drag to draw, as a closed hand would. Let go and wait to hear the guess. New drawing starts over."
-                         : "Close your hand to draw in the air; open it and hold still when you're done.";
+  hint.textContent = state.hint || (pad ? "Press and drag to draw, as a closed hand would. Let go and wait to hear the guess. New drawing starts over."
+                                       : "Close your hand to draw in the air; open it and hold still when you're done.");
   canvas.classList.toggle("down", state.pen);
   status.textContent = state.status;
   draw(state.pad_strokes || state.strokes);

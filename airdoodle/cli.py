@@ -16,7 +16,8 @@ from pathlib import Path
 import pai
 import pai.client
 
-from . import __version__, qr
+from . import __version__, jpegdc, qr
+from .camhands import CAMERA, CameraHands, jpeg_of
 from .game import Game, LampGone
 from .guess import AgentGuesser, ClaudeGuesser, Guessers, LampGuesser, ShapeGuesser
 from .hands import BusHands, Feed, Gaze, LamposHands, ReplayHands, TOPIC
@@ -35,10 +36,11 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command")
 
     play = commands.add_parser("play", help="play: draw, and the lamp guesses")
-    play.add_argument("--hands", choices=["topic", "pad", "lamp", "replay"], default="topic",
+    play.add_argument("--hands", choices=["topic", "pad", "camera", "lamp", "replay"], default="topic",
                       help="where the hand comes from: the lamp's humans/hands/tracked topic (default; on pai sim, "
-                           "what demo/run_demo.py puts there), the viewer page as a drawing pad, a real lamp "
-                           "paired with lampos (its head follows your hand), or a recording")
+                           "what demo/run_demo.py puts there), the viewer page as a drawing pad, the lamp's camera "
+                           "(camera/jpeg, the hand found here in plain Python), a real lamp paired with lampos (its "
+                           "head follows your hand), or a recording")
     play.add_argument("--replay", type=Path, help="with --hands replay: a recording (a name in airdoodle/drawings, or a path)")
     play.add_argument("--guesser", choices=["auto", "lamp", "agent", "offline", "claude"], default="auto",
                       help="auto (default): the lamp's own chat model, else the lamp's agent (slower), else the "
@@ -69,8 +71,10 @@ def main(argv: list[str] | None = None) -> int:
                                              "the drawing pad for phones on its network")
     put.add_argument("--name", default="air-doodle", help="its name on the lamp (pai apps, pai logs NAME)")
     put.add_argument("--port", type=_at_least(1024, int, below=65536), default=8770, help="the page's port on the lamp")
-    put.add_argument("--hands", choices=["pad", "topic"], default="pad",
-                     help="pad (default): the page is the hand; topic: the lamp's humans/hands/tracked")
+    put.add_argument("--hands", choices=["pad", "camera", "topic"], default="pad",
+                     help="pad (default): the page is the hand; camera: the lamp's camera, the hand found on the "
+                          "lamp by the program itself (the page shows the drawing); topic: the lamp's "
+                          "humans/hands/tracked")
     put.add_argument("--guesser", choices=["auto", "lamp", "agent", "offline"], default="auto", help="as play's")
     put.add_argument("--token", help="the page's key, instead of a random one")
 
@@ -105,6 +109,8 @@ def _stop(signum: int, _frame: object) -> None:
 def _feed(args: argparse.Namespace, gaze: Gaze) -> Feed:
     if args.hands == "pad":
         return PadHands(gaze)
+    if args.hands == "camera":
+        return CameraHands(log=log)
     if args.hands == "lamp":
         try:
             return LamposHands.paired(args.lamp, args.host)
@@ -142,7 +148,9 @@ def _rounds(args: argparse.Namespace) -> int:
 
 
 def _play(args: argparse.Namespace) -> int:
-    gaze = Gaze(args.fov, follow=args.hands == "lamp")
+    # The head's own turn is added back when the head may move while you draw: following the hand
+    # (lampos), or whatever the lamp does while its camera watches.
+    gaze = Gaze(args.fov, follow=args.hands in ("lamp", "camera"))
     feed = _feed(args, gaze)
     token = (args.token or secrets.token_urlsafe(9)) if args.lan else args.token
     try:
@@ -170,6 +178,8 @@ def _play(args: argparse.Namespace) -> int:
                 print("\n".join(qr.text_lines(viewer.urls[0])), flush=True)
         if args.hands == "topic":
             log(f"waiting for a hand on {TOPIC} (on pai sim: run demo/run_demo.py, or play with --hands pad)")
+        if args.hands == "camera":
+            log(f"watching {CAMERA} for a hand: raise it and hold it still, then draw big and slow; hold still to finish")
         try:
             if not args.no_intro:
                 game.intro()  # before the hands: a hand during the how-to isn't a drawing
@@ -254,11 +264,39 @@ def deploy(args: argparse.Namespace) -> int:
     print(f"deployed {args.name} to {host}: {answer.get('files')} files, {answer.get('bytes')} bytes; "
           f"{started.get('state', 'state unknown')}" + (f", pid {started['pid']}" if started.get("pid") else ""))
     url = f"http://{host}:{args.port}/?t={token}"
-    print(f"the pad: {url}" + ("" if here else "  (from a phone or computer on the lamp's Wi-Fi)"))
+    page = "the pad" if args.hands == "pad" else "the drawing, as it's made"
+    print(f"{page}: {url}" + ("" if here else "  (from a phone or computer on the lamp's Wi-Fi)"))
     print("\n".join(qr.text_lines(url)))
     print(f"pai logs {args.name} -f    what the lamp is doing, and the page's other addresses")
     print(f"pai stop {args.name}       stops it (pai start {args.name} again); pai rm {args.name} removes it")
     return 0 if started.get("state") in ("running", "starting") else 1
+
+
+def camera_check(seconds: float = 3.0) -> str:
+    """Whether the lamp sends its camera's pictures to programs (--hands camera needs them), and
+    how long one takes to read on this computer."""
+    frames, last = 0, None
+    try:
+        with pai.listen(CAMERA, seconds=seconds, queue_size=1) as heard:
+            for last in heard:
+                frames += 1
+    except pai.LampError as error:
+        return f"camera ({CAMERA}): not heard ({error})"
+    if not frames:
+        return f"camera ({CAMERA}): no frame in {seconds:g} s: --hands camera can't see a hand on this lamp (yet)"
+    jpeg = jpeg_of(last)
+    if jpeg is None:
+        return f"camera ({CAMERA}): {frames} message(s), but not a JPEG in them"
+    try:
+        jpegdc.decode(jpeg)  # the first builds the Huffman tables
+        started = time.perf_counter()
+        small = jpegdc.decode(jpeg)
+        took = time.perf_counter() - started
+    except jpegdc.JpegError as error:
+        return f"camera ({CAMERA}): {frames} frame(s), but this can't read them: {error}"
+    width, height = small.pixels
+    return (f"camera ({CAMERA}): {frames / seconds:.1f} frames/s, {width} x {height}, {len(jpeg) // 1000} kB; "
+            f"one read here in {1000 * took:.0f} ms (--hands camera)")
 
 
 def doctor() -> int:
@@ -268,6 +306,7 @@ def doctor() -> int:
         with pai.connect():
             topics = {t["topic"] for t in pai.topics()}
             print(f"lamp: answers; {TOPIC}: {'there' if TOPIC in topics else 'missing'}")
+            print(camera_check())
             try:
                 answer = pai.think_fast("Reply with the word ready.", "Answer with one word.", persona=False, timeout=15)
                 stand_in = "stand-in answer" in answer

@@ -158,6 +158,9 @@ class Feed:
 
     name = "hands"
     silent_means_gone = True
+    how: str | None = None  # the spoken how-to, the hint on the page and the pen-up line, when this
+    hint: str | None = None  # way of drawing has its own (the game's for a closed and open hand else)
+    lifted: str | None = None
 
     def __init__(self) -> None:
         self._queue: queue.Queue[tuple[float, HandTrack | None]] = queue.Queue()

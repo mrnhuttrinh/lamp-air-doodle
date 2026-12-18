@@ -61,14 +61,14 @@ class Game:
 
     def intro(self) -> None:
         self._show(status="Draw something…")
-        self._say(INTRO_PAD if isinstance(self.feed, PadHands) else INTRO)
+        self._say(self.feed.how or (INTRO_PAD if isinstance(self.feed, PadHands) else INTRO))
 
     def round(self) -> Guess | None:
         """One drawing and one guess; None when nobody drew."""
         pen = Pen()
         self.feed.drain()
         self.feed.fresh.clear()  # a "New drawing" pressed during the last guess isn't for this one
-        self._show(status="Draw something…", strokes=[], pad_strokes=[], pen=False, guess=None)
+        self._show(status="Draw something…", strokes=[], pad_strokes=[], pen=False, guess=None, hint=self.feed.hint)
         started = time.monotonic()
         while True:
             self._check_alive()
@@ -220,8 +220,10 @@ class Game:
         pad = None
         if isinstance(self.feed, PadHands):  # back to where it was pressed on the page
             pad = [[self.feed.on_page(p) for p in s] for s in pen.strokes]
-        lifted = "Lifted. Draw more, or wait a moment to finish." if pad is not None else "Pen up. Hold your hand open to finish."
-        self.viewer.show(strokes=strokes, pad_strokes=pad, pen=pen.down, status="Drawing…" if pen.down else lifted)
+        lifted = "Lifted. Draw more, or wait a moment to finish." if pad is not None else (
+            self.feed.lifted or "Pen up. Hold your hand open to finish.")
+        status = "Drawing…" if pen.down else lifted if pen.has_ink() else "Draw something…"
+        self.viewer.show(strokes=strokes, pad_strokes=pad, pen=pen.down, status=status)
 
 
 def _let_go(glow: Any) -> None:
