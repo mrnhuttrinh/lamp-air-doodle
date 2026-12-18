@@ -241,7 +241,7 @@ def deploy(args: argparse.Namespace) -> int:
     with lamp:
         host = urllib.parse.urlsplit(lamp.url).hostname or "127.0.0.1"
         here = host in ("localhost", "::1") or host.startswith("127.")  # pai sim, on this computer
-        play = ["play", "--hands", args.hands, "--guesser", args.guesser, "--rounds", "0", "--wait", "0",
+        play = ["play", "--hands", args.hands, "--guesser", args.guesser, "--rounds", "0", "--wait", "0", "--no-intro",
                 "--port", str(args.port), "--token", token, *([] if here else ["--lan"])]
         with tempfile.TemporaryDirectory(prefix="airdoodle-") as folder:
             program = Path(folder) / args.name

@@ -716,6 +716,7 @@ def test_deploy_puts_the_game_and_a_main_on_the_lamp(monkeypatch, tmp_path, caps
     assert not any("__pycache__" in f or f.endswith(".pyc") for f in sent["files"])
     assert sent["bytes"] <= 5 * 1024 * 1024
     assert "'--lan'" in sent["main"] and "'--token', 'k3y'" in sent["main"] and "'--wait', '0'" in sent["main"]
+    assert "'--no-intro'" in sent["main"]  # a lamp restarting its program mustn't start talking on its own
     # A lamp gives its programs LAMP, not ROBOT: set before the lamp library is imported.
     main_py = sent["main"]
     assert main_py.index('os.environ.setdefault("ROBOT", os.environ.get("LAMP"') < main_py.index("from airdoodle")
