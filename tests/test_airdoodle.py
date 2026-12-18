@@ -10,7 +10,7 @@ import pai
 import pytest
 from pai.testing import FakeBody, FakeRing, lamp_bridge
 
-from airdoodle import __version__
+from airdoodle import __version__, cli
 from airdoodle.cli import RECORDINGS, main
 from airdoodle.drawing import Drawing
 from airdoodle.game import Game
@@ -73,6 +73,17 @@ def test_version(capsys):
     with pytest.raises(SystemExit):
         main(["--version"])
     assert capsys.readouterr().out.strip() == f"airdoodle {__version__}"
+
+
+def test_a_replay_plays_its_one_drawing_and_ends(monkeypatch):
+    # A recording holds one drawing: asking for another meant two minutes of waiting for nothing.
+    rounds = []
+    monkeypatch.setattr(cli, "_play", lambda args: rounds.append(cli._rounds(args)) or 0)
+    monkeypatch.setattr(pai, "run", lambda play: play())
+    main(["play", "--hands", "replay", "--replay", "fish"])
+    main(["play", "--hands", "replay", "--replay", "fish", "--rounds", "3"])
+    main(["play", "--hands", "pad"])
+    assert rounds == [1, 3, 0]
 
 
 # Hands and the pen

@@ -39,7 +39,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="auto (default): the lamp's own chat model, else the offline recognizer; "
                            "claude: Claude looks at the drawing (your own credentials), else the offline recognizer")
     play.add_argument("--model", default="claude-opus-5-5", help="with --guesser claude: the model")
-    play.add_argument("--rounds", type=int, default=0, help="how many drawings (0: until stopped)")
+    play.add_argument("--rounds", type=_at_least(0, int), help="how many drawings (0: until stopped, the default; "
+                                                              "with --hands replay, one: a recording holds one drawing)")
     play.add_argument("--no-intro", action="store_true", help="skip the spoken how-to")
     play.add_argument("--save", type=Path, help="keep each drawing as a PNG in this folder")
     play.add_argument("--no-viewer", action="store_true", help="don't serve the live page")
@@ -57,6 +58,17 @@ def main(argv: list[str] | None = None) -> int:
         return pai.run(lambda: _play(args))
     parser.print_help()
     return 0
+
+
+def _at_least(least: float, kind: type = float):
+    def read(text: str):
+        value = kind(text)
+        if not value >= least:
+            raise argparse.ArgumentTypeError(f"{text}: {least:g} at least")
+        return value
+
+    read.__name__ = kind.__name__  # argparse names the type in its "invalid int value" message
+    return read
 
 
 def _stop(signum: int, _frame: object) -> None:
@@ -86,6 +98,12 @@ def guessers(choice: str, model: str = "claude-opus-5-5") -> Guessers:
     return Guessers(chosen, log=log)
 
 
+def _rounds(args: argparse.Namespace) -> int:
+    if args.rounds is not None:
+        return args.rounds
+    return 1 if args.hands == "replay" else 0  # a recording holds one drawing; no use asking for another
+
+
 def _play(args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTERM, _stop)
     gaze = Gaze(args.fov, follow=args.hands == "lamp")
@@ -102,7 +120,7 @@ def _play(args: argparse.Namespace) -> int:
             if not args.no_intro:
                 game.intro()  # before the hands: a hand during the how-to isn't a drawing
             feed.start()
-            played = game.play(args.rounds, intro=False)
+            played = game.play(_rounds(args), intro=False)
             log(f"played {played} round(s)")
         except KeyboardInterrupt:
             log("stopped")
